@@ -1,0 +1,31 @@
+# Secrets - never upload
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Android build files
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Supabase local files
+supabase/.temp/
+supabase/.branches/
+
+# Editor and system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
