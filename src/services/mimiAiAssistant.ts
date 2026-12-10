@@ -605,10 +605,10 @@ export async function runMimiAssistantTurn(params: {
       }
       const reply =
         base === 'ta'
-          ? 'பொதுக் கேள்விகளுக்கு Mimi AI சேவை தேவை (Supabase Edge Function + GEMINI_API_KEY). இப்போது அதை அணுக முடியவில்லை; அலாரங்கள் மற்றும் நினைவூட்டல்களில் உதவ முடியும்.'
+          ? 'மன்னிக்கவும், இப்போது பதில் சொல்ல முடியவில்லை. மீண்டும் ஒருமுறை கேளுங்கள்.'
           : base === 'hi'
-            ? 'सामान्य सवालों के लिए Mimi AI सेवा चाहिए (Supabase Edge Function + GEMINI_API_KEY)। अभी संपर्क नहीं हो पाया, पर मैं अलार्म और रिमाइंडर में मदद कर सकती हूँ।'
-            : "I couldn't reach Mimi's AI service right now (requires Supabase sign-in & configured GEMINI_API_KEY), so I can't answer that general question offline. I can still set alarms and reminders!";
+            ? 'माफ़ कीजिए, अभी जवाब नहीं दे पा रही हूँ। कृपया एक बार फिर पूछें।'
+            : 'Sorry, I could not prepare an answer just now. Please try asking once more.';
       return {
         reply,
         expression: 'concerned',
@@ -622,11 +622,11 @@ export async function runMimiAssistantTurn(params: {
       const langLabel = getLanguageForLocale(resolvedLanguage).name;
       const fallbackReply =
         base === 'ta'
-          ? 'இந்த பொதுக் கேள்விக்கு Mimi AI சேவை தேவை. இப்போது ஆஃப்லைன்/இணைப்பு இல்லை; ஆனால் அலாரம் அல்லது நினைவூட்டல் அமைக்க உதவுவேன்.'
+          ? 'மன்னிக்கவும், இப்போது பதில் சொல்ல முடியவில்லை. மீண்டும் ஒருமுறை கேளுங்கள்.'
           : base === 'hi'
-            ? 'इस सामान्य प्रश्न के लिए Mimi AI सेवा आवश्यक है। अभी संपर्क नहीं हो पा रहा, लेकिन मैं अलार्म और रिमाइंडर सेट कर सकती हूँ।'
+            ? 'माफ़ कीजिए, अभी जवाब नहीं दे पा रही हूँ। कृपया फिर से पूछें।'
             : isAuto && resolvedLanguage !== 'en-US'
-              ? `Detected ${langLabel}, but Mimi's AI service is unreachable right now for general questions.`
+              ? 'माफ़ कीजिए, अभी जवाब नहीं दे पा रही हूँ। कृपया फिर से पूछें।'
               : parsed.reply;
       return {
         reply: fallbackReply,
