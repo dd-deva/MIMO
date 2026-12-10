@@ -670,3 +670,50 @@ button:focus-visible,
   font-weight: 600;
   line-height: 1.45;
 }
+
+
+/* Keep browser/Android autofill visually inside the themed MIMO field. */
+.mimo-input-wrap input,
+.mimo-input-wrap select {
+  min-width: 0;
+  color: var(--mimo-text);
+  background-color: transparent;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] .mimo-input-wrap input,
+:root[data-theme='dark'] .mimo-input-wrap select {
+  color: var(--mimo-text);
+  background-color: transparent;
+  color-scheme: dark;
+}
+
+:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill,
+:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill:hover,
+:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill:focus,
+:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--mimo-text);
+  caret-color: var(--mimo-text);
+  -webkit-box-shadow: 0 0 0 1000px var(--mimo-field) inset;
+  box-shadow: 0 0 0 1000px var(--mimo-field) inset;
+  border-radius: inherit;
+  transition: background-color 9999s ease-out 0s;
+}
+
+:root[data-theme='dark'] .mimo-input-wrap input::placeholder {
+  color: var(--mimo-muted);
+  opacity: 1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill,
+  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill:hover,
+  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill:focus,
+  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill:active {
+    -webkit-text-fill-color: var(--mimo-text);
+    caret-color: var(--mimo-text);
+    -webkit-box-shadow: 0 0 0 1000px var(--mimo-field) inset;
+    box-shadow: 0 0 0 1000px var(--mimo-field) inset;
+    border-radius: inherit;
+  }
+}
