@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { detectSpokenLanguage } from '../i18n/languages';
+import { detectSpokenLanguage, getAssistantStrings, SUPPORTED_LANGUAGES } from '../i18n/languages';
 import { formatLocalYmd } from '../services/alarmEngine';
 import { isValidReminderDate, isValidReminderTime } from '../services/reminderEngine';
 import { runMimiAssistantTurn, type AssistantToolActions } from '../services/mimiAiAssistant';
@@ -331,5 +331,123 @@ describe('Batch 1: General-Purpose Mimi AI Assistant', () => {
     });
     expect(actions.updateSpokenLanguage).toHaveBeenCalledWith('ml-IN');
     expect(langRes.reply).toMatch(/[\u0D00-\u0D7F]/);
+  });
+
+  it('handles personal care, conversation, incomplete time, and unrelated questions across all supported languages', async () => {
+    for (const lang of SUPPORTED_LANGUAGES) {
+      const actions = makeActions();
+      const strings = getAssistantStrings(lang.bcp47);
+
+      // 1. "Are you happy?" -> Natural general response
+      const happyRes = await runMimiAssistantTurn({
+        input: 'Are you happy?',
+        userName: 'Asha',
+        spokenLanguage: lang.bcp47,
+        personality: 'friendly',
+        voiceStyle: 'gentle',
+        alarms: [],
+        reminders: [],
+        weather: sampleWeather,
+        history: [],
+        pendingClarification: null,
+        actions,
+      });
+      expect(happyRes.reply).toBe(strings.happy);
+      expect(happyRes.pendingConfirmation).toBeUndefined();
+      expect(actions.saveAlarm).not.toHaveBeenCalled();
+
+      // 2. "PM" -> Ask for clarification; no alarm created
+      const pmRes = await runMimiAssistantTurn({
+        input: 'PM',
+        userName: 'Asha',
+        spokenLanguage: lang.bcp47,
+        personality: 'friendly',
+        voiceStyle: 'gentle',
+        alarms: [],
+        reminders: [],
+        weather: sampleWeather,
+        history: [],
+        pendingClarification: null,
+        actions,
+      });
+      expect(pmRes.reply).toBe(strings.ambiguousTime);
+      expect(pmRes.pendingConfirmation).toBeUndefined();
+      expect(actions.saveAlarm).not.toHaveBeenCalled();
+
+      // 3. "Set an alarm for 6 PM" -> Correct alarm confirmation
+      const alarmRes = await runMimiAssistantTurn({
+        input: 'Set an alarm for 6 PM',
+        userName: 'Asha',
+        spokenLanguage: lang.bcp47,
+        personality: 'friendly',
+        voiceStyle: 'gentle',
+        alarms: [],
+        reminders: [],
+        weather: sampleWeather,
+        history: [],
+        pendingClarification: null,
+        actions,
+      });
+      expect(alarmRes.pendingConfirmation).toEqual(
+        expect.objectContaining({ action: 'set_alarm', hour: 18, minute: 0 })
+      );
+      expect(alarmRes.reply).toBe(strings.setAlarmConfirm('6:00 PM', 'Voice Alarm'));
+      expect(actions.saveAlarm).not.toHaveBeenCalled();
+
+      // 4. "Remind me to drink water" -> Ask for reminder timing
+      const waterRes = await runMimiAssistantTurn({
+        input: 'Remind me to drink water',
+        userName: 'Asha',
+        spokenLanguage: lang.bcp47,
+        personality: 'friendly',
+        voiceStyle: 'gentle',
+        alarms: [],
+        reminders: [],
+        weather: sampleWeather,
+        history: [],
+        pendingClarification: null,
+        actions,
+      });
+      expect(waterRes.pendingClarification).toEqual({
+        action: 'create_reminder',
+        draftTitle: 'Drink water',
+      });
+      expect(waterRes.reply).toBe(strings.reminderAskTime('Drink water'));
+      expect(actions.saveReminder).not.toHaveBeenCalled();
+
+      // 5. "I feel tired" -> Supportive response and optional rest reminder
+      const tiredRes = await runMimiAssistantTurn({
+        input: 'I feel tired',
+        userName: 'Asha',
+        spokenLanguage: lang.bcp47,
+        personality: 'caring',
+        voiceStyle: 'gentle',
+        alarms: [],
+        reminders: [],
+        weather: sampleWeather,
+        history: [],
+        pendingClarification: null,
+        actions,
+      });
+      expect(tiredRes.reply).toBe(strings.tiredSupport);
+      expect(tiredRes.pendingClarification).toEqual({ action: 'offer_rest_reminder' });
+
+      // 6. Unrelated question -> Politely explain MIMO's supported capabilities in user's language
+      const unrelatedRes = await runMimiAssistantTurn({
+        input: 'What is the atomic weight of uranium?',
+        userName: 'Asha',
+        spokenLanguage: lang.bcp47,
+        personality: 'friendly',
+        voiceStyle: 'gentle',
+        alarms: [],
+        reminders: [],
+        weather: sampleWeather,
+        history: [],
+        pendingClarification: null,
+        actions,
+      });
+      expect(unrelatedRes.reply).toBe(strings.unsupportedScope);
+      expect(unrelatedRes.pendingConfirmation).toBeUndefined();
+    }
   });
 });

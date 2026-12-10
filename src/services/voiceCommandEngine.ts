@@ -11,7 +11,7 @@ export type VoiceCommandIntent =
   | { type: 'change_voice_tone'; tone: VoiceTone }
   | { type: 'change_language'; langCode: string; bcp47: string; langName: string }
   | { type: 'open_sleep' }
-  | { type: 'chat'; topic: 'greeting' | 'motivation' | 'wellbeing' | 'general' }
+  | { type: 'chat'; topic: 'greeting' | 'motivation' | 'wellbeing' | 'happy' | 'doing' | 'tired' | 'general' }
   | { type: 'clarify'; prompt: string; pendingAction?: 'set_alarm' | 'create_reminder' | 'choose_voice'; draftTitle?: string }
   | { type: 'unknown'; prompt: string };
 
@@ -59,7 +59,18 @@ export function parseVoiceCommand(rawText: string, existingAlarms: Alarm[]): Voi
     };
   }
 
-  // Greetings & conversational small talk (English, Tamil/Tanglish, Hindi/Hinglish, ES, FR)
+  if (/^(a\.?m\.?|p\.?m\.?|morning|evening|night|tonight|tomorrow)$/i.test(lower)) {
+    return {
+      intent: {
+        type: 'clarify',
+        prompt: 'I heard a time period, but not the exact hour. What time would you like—for example, 6:00 PM?',
+      },
+      reply: 'I heard a time period, but not the exact hour. What time would you like—for example, 6:00 PM?',
+      expression: 'idle',
+    };
+  }
+
+  // Greetings & simple everyday conversational small talk (English, Tamil/Tanglish, Hindi/Hinglish, ES, FR)
   if (/^(hi|hello|hey|good morning|good afternoon|good evening|good night|vanakkam|namaste|hola|bonjour|வணக்கம்|नमस्ते)\b/i.test(lower)) {
     if (/how are you|eppadi|kaise|எப்படி|कैसे/i.test(lower)) {
       return {
@@ -75,6 +86,22 @@ export function parseVoiceCommand(rawText: string, existingAlarms: Alarm[]): Voi
     };
   }
 
+  if (/\bare you happy\b|\bfeeling happy\b/i.test(lower)) {
+    return {
+      intent: { type: 'chat', topic: 'happy' },
+      reply: "Yes, I'm feeling happy and right here to support your day! Need an alarm, reminder, or self-care check-in?",
+      expression: 'happy',
+    };
+  }
+
+  if (/\bwhat are you doing\b|\bwhat['’]?s up\b/i.test(lower)) {
+    return {
+      intent: { type: 'chat', topic: 'doing' },
+      reply: "I'm right here keeping an eye on your alarms, reminders, and daily care! How can I help?",
+      expression: 'happy',
+    };
+  }
+
   if (/how are you|eppadi iruk|kaise ho|நீ எப்படி|आप कैसे/i.test(lower)) {
     return {
       intent: { type: 'chat', topic: 'wellbeing' },
@@ -83,8 +110,17 @@ export function parseVoiceCommand(rawText: string, existingAlarms: Alarm[]): Voi
     };
   }
 
+  // Tiredness -> empathetic support + optional rest break reminder
+  if (/\b(tired|exhausted|sleepy|fatigued|drained|burnt out|burned out|need rest)\b|சோர்வா|தூக்கம்|थका|नींद/i.test(lower)) {
+    return {
+      intent: { type: 'chat', topic: 'tired' },
+      reply: 'I hear you—feeling tired is completely okay. Take a gentle pause if you can. Would you like me to set a short rest break reminder?',
+      expression: 'caring',
+    };
+  }
+
   // Motivation
-  if (/(motivat|inspire|encourage|pep talk|cheer me|tired|stressed)/i.test(lower)) {
+  if (/(motivat|inspire|encourage|pep talk|cheer me|stressed)/i.test(lower)) {
     return {
       intent: { type: 'chat', topic: 'motivation' },
       reply: 'One small step right now beats waiting for a perfect moment. You have already got momentum—let us tackle your next task together!',
@@ -205,7 +241,21 @@ if (/\bremind me (to|about|at)\b|\b(set|create|add) (a )?reminder\b/i.test(lower
       };
     }
 
-    const finalTime = parsedTime ?? { hour: 16, minute: 0 };
+    if (!parsedTime) {
+      const draftTitle = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+      return {
+        intent: {
+          type: 'clarify',
+          pendingAction: 'create_reminder',
+          draftTitle,
+          prompt: `What time should I remind you to "${draftTitle}"?`,
+        },
+        reply: `What time should I remind you to "${draftTitle}"?`,
+        expression: 'idle',
+      };
+    }
+
+    const finalTime = parsedTime;
     const dueDate = /\btomorrow\b/i.test(lower) ? localTodayOffset(1) : localTodayOffset(0);
     const dueTime = `${String(finalTime.hour).padStart(2, '0')}:${String(finalTime.minute).padStart(2, '0')}`;
     const title = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);

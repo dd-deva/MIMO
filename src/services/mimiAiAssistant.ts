@@ -1,4 +1,10 @@
-import { detectSpokenLanguage, getLanguageForLocale, normalizeProfileName, SUPPORTED_LANGUAGES } from '../i18n/languages';
+import {
+  detectSpokenLanguage,
+  getAssistantStrings,
+  getLanguageForLocale,
+  normalizeProfileName,
+  SUPPORTED_LANGUAGES,
+} from '../i18n/languages';
 import { formatLocalYmd, formatTime12h } from './alarmEngine';
 import { isValidReminderDate, isValidReminderTime } from './reminderEngine';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
@@ -30,7 +36,8 @@ export interface AssistantPendingClarification {
     | 'create_reminder'
     | 'choose_voice'
     | 'choose_language'
-    | 'enter_weather_city';
+    | 'enter_weather_city'
+    | 'offer_rest_reminder';
   draftTitle?: string;
   draftHour?: number;
   draftMinute?: number;
@@ -85,42 +92,17 @@ export interface AssistantExecutionResult {
 }
 
 function getConfirmationReply(action: AssistantPendingConfirmation, langCode: string): string {
-  const base = langCode.split('-')[0].toLowerCase();
-  if (base === 'ta') {
-    if (action.action === 'set_alarm') return `இந்த அலாரத்தை அமைக்கலாமா?`;
-    if (action.action === 'create_reminder') return `"${action.title}" நினைவூட்டலைச் சேர்க்கலாமா?`;
-    return `"${action.title}" நினைவூட்டலை முடிந்ததாகக் குறிக்கலாமா?`;
-  }
-  if (base === 'hi') {
-    if (action.action === 'set_alarm') return 'क्या मैं यह अलार्म सेट करूँ?';
-    if (action.action === 'create_reminder') return `क्या मैं "${action.title}" रिमाइंडर जोड़ दूँ?`;
-    return `क्या मैं "${action.title}" रिमाइंडर को पूरा चिह्नित करूँ?`;
-  }
-  if (base === 'ml') {
-    if (action.action === 'set_alarm') return 'ഈ അലാം സെറ്റ് ചെയ്യട്ടെ?';
-    if (action.action === 'create_reminder') return `"${action.title}" ഓർമ്മപ്പെടുത്തൽ ചേർക്കട്ടെ?`;
-    return `"${action.title}" പൂർത്തിയായതായി അടയാളപ്പെടുത്തട്ടെ?`;
-  }
-  if (base === 'te') {
-    if (action.action === 'set_alarm') return 'ఈ అలారం సెట్ చేయమంటారా?';
-    if (action.action === 'create_reminder') return `"${action.title}" రిమైండర్ జోడించమంటారా?`;
-    return `"${action.title}" పూర్తయినట్లు గుర్తించమంటారా?`;
-  }
-  if (base === 'kn') {
-    if (action.action === 'set_alarm') return 'ಈ ಅಲಾರಂ ಅನ್ನು ಸೆಟ್ ಮಾಡಲೇ?';
-    if (action.action === 'create_reminder') return `"${action.title}" ಜ್ಞಾಪನೆಯನ್ನು ಸೇರಿಸಲೇ?`;
-    return `"${action.title}" ಪೂರ್ಣಗೊಂಡಿದೆ ಎಂದು ಗುರುತಿಸಲೇ?`;
-  }
+  const strings = getAssistantStrings(langCode);
   if (action.action === 'set_alarm') {
     const time = formatTime12h(action.hour, action.minute);
-    return `Should I set the "${action.label}" alarm for ${time.time} ${time.period}?`;
+    return strings.setAlarmConfirm(`${time.time} ${time.period}`, action.label);
   }
   if (action.action === 'create_reminder') {
     const [hour, minute] = action.dueTime.split(':').map(Number);
     const time = formatTime12h(hour, minute);
-    return `Should I add "${action.title}" for ${action.dueDate} at ${time.time} ${time.period}?`;
+    return strings.createReminderConfirm(action.title, action.dueDate, `${time.time} ${time.period}`);
   }
-  return `Should I mark "${action.title}" as complete?`;
+  return strings.completeReminderConfirm(action.title);
 }
 
 function summarizeReminders(
@@ -389,6 +371,25 @@ export async function runMimiAssistantTurn(params: {
         pendingConfirmation,
       };
     }
+    if (params.pendingClarification.action === 'offer_rest_reminder') {
+      if (/\b(yes|yeah|yep|sure|ok|okay|please|rest|break)\b|ஆமா|சரி|हाँ|हां/i.test(raw)) {
+        return {
+          reply: getAssistantStrings(resolvedLanguage).reminderAskTime('Rest break'),
+          expression: 'caring',
+          usedBackendAi: false,
+          detectedLanguage: resolvedLanguage,
+          pendingClarification: { action: 'create_reminder', draftTitle: 'Rest break' },
+        };
+      }
+      return {
+        reply: 'No problem at all. Take things easy, and let me know anytime you need a rest reminder.',
+        expression: 'caring',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: null,
+      };
+    }
+
     if (params.pendingClarification.action === 'create_reminder' && raw) {
       const dueTime = time ? `${String(time.hour).padStart(2, '0')}:${String(time.minute).padStart(2, '0')}` : '16:00';
       const title =
@@ -415,23 +416,55 @@ export async function runMimiAssistantTurn(params: {
   if (earlyParsed.intent.type === 'chat' && earlyParsed.intent.topic !== 'general') {
     const base = resolvedLanguage.split('-')[0].toLowerCase();
     const cleanName = normalizeProfileName(params.userName);
+    const strings = getAssistantStrings(resolvedLanguage);
+
+    if (earlyParsed.intent.topic === 'happy') {
+      return {
+        reply: strings.happy,
+        expression: 'happy',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: null,
+      };
+    }
+    if (earlyParsed.intent.topic === 'doing') {
+      return {
+        reply: strings.doing,
+        expression: 'happy',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: null,
+      };
+    }
+    if (earlyParsed.intent.topic === 'tired') {
+      return {
+        reply: strings.tiredSupport,
+        expression: 'caring',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: { action: 'offer_rest_reminder' },
+      };
+    }
+
     const localizedReply =
       base === 'ta'
         ? earlyParsed.intent.topic === 'greeting'
-          ? `வணக்கம்${cleanName ? ` ${cleanName}` : ''}! நான் மிமி. அலாரம், நினைவூட்டல் அல்லது பொது கேள்விகள் எதுவும் கேளுங்கள்!`
+          ? `வணக்கம்${cleanName ? ` ${cleanName}` : ''}! நான் மிமி. அலாரம், நினைவூட்டல் அல்லது தினசரி பராமரிப்பு எதுவும் கேளுங்கள்!`
           : earlyParsed.intent.topic === 'wellbeing'
-            ? 'நான் நலமாக இருக்கிறேன்! நீங்கள் எப்படி இருக்கிறீர்கள்? இன்னைக்கு என்ன உதவி செய்யட்டும்?'
+            ? strings.wellbeing
             : 'நீங்கள் சிறப்பாக செயல்படுவீர்கள்! ஒரு சிறிய அடி எடுத்து வையுங்கள், நான் கூடவே இருக்கிறேன்!'
         : base === 'hi'
           ? earlyParsed.intent.topic === 'greeting'
-            ? `नमस्ते${cleanName ? ` ${cleanName}` : ''}! मैं मिमी हूँ। अलार्म, रिमाइंडर या कोई भी सवाल पूछें!`
+            ? `नमस्ते${cleanName ? ` ${cleanName}` : ''}! मैं मिमी हूँ। अलार्म, रिमाइंडर या दैनिक देखभाल में मदद के लिए पूछें!`
             : earlyParsed.intent.topic === 'wellbeing'
-              ? 'मैं बिल्कुल ठीक हूँ! आप कैसे हैं? आज मैं आपकी क्या मदद कर सकती हूँ?'
+              ? strings.wellbeing
               : 'आप ज़रूर कर सकते हैं! बस एक छोटा कदम उठाएँ, मैं आपके साथ हूँ!'
-          : earlyParsed.reply.replace(
-              /^Hey there! Ready whenever you are—need an alarm, a reminder, or a quick chat\?$/,
-              `Hey${cleanName ? `, ${cleanName}` : ''}! I'm doing great and ready to help. What would you like to do today?`
-            );
+          : earlyParsed.intent.topic === 'wellbeing'
+            ? strings.wellbeing
+            : earlyParsed.reply.replace(
+                /^Hey there! Ready whenever you are—need an alarm, a reminder, or a quick chat\?$/,
+                `Hey${cleanName ? `, ${cleanName}` : ''}! I'm doing great and ready to help. What would you like to do today?`
+              );
     return {
       reply: localizedReply,
       expression: earlyParsed.expression,
@@ -441,16 +474,33 @@ export async function runMimiAssistantTurn(params: {
     };
   }
 
-  if (
-    earlyParsed.intent.type === 'clarify' &&
-    (earlyParsed.intent.pendingAction === 'set_alarm' || earlyParsed.intent.pendingAction === 'choose_voice')
-  ) {
+  if (earlyParsed.intent.type === 'clarify') {
+    const strings = getAssistantStrings(resolvedLanguage);
+    if (earlyParsed.intent.pendingAction === 'create_reminder') {
+      const draftTitle = earlyParsed.intent.draftTitle ?? 'Reminder';
+      return {
+        reply: strings.reminderAskTime(draftTitle),
+        expression: earlyParsed.expression,
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: { action: 'create_reminder', draftTitle },
+      };
+    }
+    if (earlyParsed.intent.pendingAction === 'set_alarm' || earlyParsed.intent.pendingAction === 'choose_voice') {
+      return {
+        reply: earlyParsed.reply,
+        expression: earlyParsed.expression,
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: { action: earlyParsed.intent.pendingAction },
+      };
+    }
     return {
-      reply: earlyParsed.reply,
-      expression: earlyParsed.expression,
+      reply: strings.ambiguousTime,
+      expression: 'idle',
       usedBackendAi: false,
       detectedLanguage: resolvedLanguage,
-      pendingClarification: { action: earlyParsed.intent.pendingAction },
+      pendingClarification: null,
     };
   }
 
@@ -894,22 +944,12 @@ export async function runMimiAssistantTurn(params: {
         gemini_quota_exceeded:
           'Gemini usage has reached its current quota. Review the Google AI project quota or billing configuration.',
       };
+      const strings = getAssistantStrings(resolvedLanguage);
       const reply =
-        backendErrorMessages[backendReason ?? ''] ??
-        (!isSupabaseConfigured
-          ? 'General AI requires VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in the app environment, the deployed mimi-assistant Supabase Edge Function, and a server-side GEMINI_API_KEY secret.'
-          : backendReason === 'authentication_required'
-            ? 'Sign in to your MIMO account to use general AI questions. Alarm, reminder, and weather actions remain available locally.'
-            : backendReason === 'assistant_service_unavailable'
-              ? 'Mimi AI is temporarily unavailable. Check the deployed mimi-assistant Edge Function and its server-side Gemini configuration.'
-              : base === 'ta'
-                ? 'பொதுக் கேள்விகளுக்கு நீங்கள் Supabase கணக்கில் உள்நுழைந்து இணையத்தில் இருக்க வேண்டும். அலாரங்கள் மற்றும் நினைவூட்டல்களில் இப்போது உதவ முடியும்.'
-                : base === 'hi'
-                  ? 'सामान्य सवालों के जवाब के लिए Supabase साइन-इन और इंटरनेट आवश्यक है। अभी मैं अलार्म और रिमाइंडर में मदद कर सकती हूँ।'
-                  : "I couldn't reach Mimi's AI service right now. Check your internet connection or sign in to your Supabase account, or ask me to set an alarm, reminder, or check weather.");
+        backendErrorMessages[backendReason ?? ''] ?? strings.unsupportedScope;
       return {
         reply,
-        expression: 'concerned',
+        expression: backendReason && backendErrorMessages[backendReason] ? 'concerned' : 'caring',
         usedBackendAi: false,
         detectedLanguage: resolvedLanguage,
         pendingClarification: null,
