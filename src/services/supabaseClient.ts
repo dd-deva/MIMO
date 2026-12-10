@@ -19,6 +19,7 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
       auth: {
         persistSession: true,
         autoRefreshToken: true,
+        detectSessionInUrl: false,
       },
     })
   : null;
@@ -209,6 +210,7 @@ async function queryWorkspaceOnce(client: SupabaseClient, userId: string): Promi
             id: a.id,
             hour: a.hour,
             minute: a.minute,
+            alarmDate: a.alarm_date ?? null,
             label: a.label,
             repeatDays: a.repeat_days ?? [],
             enabled: a.enabled,
@@ -402,6 +404,7 @@ export async function upsertAlarmToSupabase(userId: string, alarm: Alarm): Promi
         user_id: userId,
         hour: alarm.hour,
         minute: alarm.minute,
+        alarm_date: alarm.alarmDate ?? null,
         label: alarm.label,
         repeat_days: alarm.repeatDays,
         enabled: alarm.enabled,

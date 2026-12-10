@@ -34,6 +34,7 @@ const dbMocks = vi.hoisted(() => ({
       enabled: true,
       voice_style: 'gentle',
       skip_next_date: null,
+      alarm_date: null,
       snooze_count: 0,
       created_at: '2026-12-01T00:00:00Z',
       updated_at: '2026-12-01T00:00:00Z',
@@ -233,6 +234,31 @@ describe('Phase 2B Supabase Auth, Sync & Offline Recovery', () => {
     expect(flushed.flushed).toBe(1);
     expect(mod.getPendingSyncQueue()).toHaveLength(0);
     expect(dbMocks.deletes).toContainEqual({ table: 'alarms', id: remoteAlarmId });
+  });
+
+  it('persists the selected alarm date to Supabase', async () => {
+    const mod = await import('../services/supabaseClient');
+    const alarm: Alarm = {
+      id: remoteAlarmId,
+      hour: 7,
+      minute: 15,
+      alarmDate: '2027-01-05',
+      label: 'Date Alarm',
+      repeatDays: [1, 2, 3, 4, 5],
+      enabled: true,
+      voiceStyle: 'gentle',
+      skipNextDate: null,
+      snoozeCount: 0,
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    await mod.upsertAlarmToSupabase(mockUserId, alarm);
+
+    expect(dbMocks.upserts).toContainEqual({
+      table: 'alarms',
+      payload: expect.objectContaining({ alarm_date: '2027-01-05' }),
+    });
   });
 
   it('supports direct signup and login navigation, CRUD sync, expired session & logout', async () => {

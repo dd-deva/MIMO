@@ -15,22 +15,26 @@ describe('Smart Caring Wake-Up Flow', () => {
     vi.restoreAllMocks();
   });
 
-  it('uses time-of-day greetings accurately for morning, afternoon, evening and night', () => {
+  it('uses time-of-day greetings accurately, omits missing user names, and formats native scripts', () => {
     expect(getLocalizedGreeting('en-US', 'Asha', 8)).toBe('Good morning, Asha');
     expect(getLocalizedGreeting('en-US', 'Asha', 14)).toBe('Good afternoon, Asha');
     expect(getLocalizedGreeting('en-US', 'Asha', 19)).toBe('Good evening, Asha');
     expect(getLocalizedGreeting('en-US', 'Asha', 23)).toBe('Good night, Asha');
     expect(getLocalizedGreeting('en-US', 'Asha', 2)).toBe('Good night, Asha');
+    expect(getLocalizedGreeting('en-US', '', 8)).toBe('Good morning');
+    expect(getLocalizedGreeting('en-US', 'MIMO User', 8)).toBe('Good morning');
 
-    expect(
-      buildPersonalizedWakeMessage({ langCode: 'en-US', name: 'Asha', personality: 'friendly', hour: 15 })
-    ).toMatch(/^Good afternoon, Asha!.*How are you feeling/i);
-    expect(
-      buildPersonalizedWakeMessage({ langCode: 'en-US', name: 'Asha', personality: 'friendly', hour: 22 })
-    ).toMatch(/^Good night, Asha!.*How are you feeling/i);
+    const emptyNameMsg = buildPersonalizedWakeMessage({ langCode: 'en-US', name: '', personality: 'friendly', hour: 15 });
+    expect(emptyNameMsg).toMatch(/^Good afternoon!/);
+    expect(emptyNameMsg).not.toContain('Friend');
+
+    expect(buildPersonalizedWakeMessage({ langCode: 'ta-IN', name: 'Asha', personality: 'caring', hour: 8 })).toMatch(/[\u0B80-\u0BFF]/);
+    expect(buildPersonalizedWakeMessage({ langCode: 'ml-IN', name: 'Asha', personality: 'friendly', hour: 8 })).toMatch(/[\u0D00-\u0D7F]/);
+    expect(buildPersonalizedWakeMessage({ langCode: 'te-IN', name: 'Asha', personality: 'friendly', hour: 8 })).toMatch(/[\u0C00-\u0C7F]/);
+    expect(buildPersonalizedWakeMessage({ langCode: 'kn-IN', name: 'Asha', personality: 'friendly', hour: 8 })).toMatch(/[\u0C80-\u0CFF]/);
   });
 
-  it('waits 5 seconds after speech before gently re-prompting, offers 5-min snooze when tired, and stops on "I\'m awake"', async () => {
+  it('waits ~35 seconds after speech before gently re-prompting, offers 5-min snooze when tired, and stops on "I\'m awake"', async () => {
     const speakSpy = vi.spyOn(voiceEngine, 'speakText').mockImplementation(async (opts) => {
       opts.onStart?.();
       opts.onEnd?.();
@@ -59,18 +63,23 @@ describe('Smart Caring Wake-Up Flow', () => {
     });
     expect(speakSpy).toHaveBeenCalledTimes(1);
 
-    // Wait 4 seconds -> not yet re-prompted
+    // Wait 25 seconds -> not yet re-prompted
     await act(async () => {
-      vi.advanceTimersByTime(4000);
+      vi.advanceTimersByTime(25_000);
     });
     expect(speakSpy).toHaveBeenCalledTimes(1);
 
-    // Cross 5 seconds with no response -> gentle follow-up
+    // Cross 35 seconds with no response -> gentle follow-up
     await act(async () => {
-      vi.advanceTimersByTime(1200);
+      vi.advanceTimersByTime(11_000);
     });
     expect(speakSpy).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/are you still sleeping/i)).toBeInTheDocument();
+    expect(screen.getByText(/are you still resting/i)).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(35_000);
+    });
+    expect(speakSpy).toHaveBeenCalledTimes(3);
 
     // User says they are tired -> Mimi asks if they want 5 more minutes
     const replyInput = screen.getByPlaceholderText(/Reply/i);
@@ -79,6 +88,11 @@ describe('Smart Caring Wake-Up Flow', () => {
       fireEvent.click(screen.getByLabelText('Send wake reply'));
     });
     expect(screen.getByText(/Would you like five more minutes of sleep\?/i)).toBeInTheDocument();
+    const speechCountAfterResponse = speakSpy.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(40_000);
+    });
+    expect(speakSpy).toHaveBeenCalledTimes(speechCountAfterResponse);
 
     // User agrees -> actual 5-minute snooze triggers
     fireEvent.change(screen.getByPlaceholderText(/Reply/i), { target: { value: 'Yes please' } });
@@ -94,5 +108,37 @@ describe('Smart Caring Wake-Up Flow', () => {
       fireEvent.click(screen.getByLabelText('Send wake reply'));
     });
     expect(screen.getByText(/Did you rest well\?/i)).toBeInTheDocument();
+  });
+
+  it('continues cycling through varied wake-up follow-ups until the user responds', async () => {
+    const speakSpy = vi.spyOn(voiceEngine, 'speakText').mockImplementation(async (opts) => {
+      opts.onStart?.();
+      opts.onEnd?.();
+      return 'spoken';
+    });
+
+    localStorage.setItem(
+      'mimo_app_state_v1',
+      JSON.stringify({
+        isAuthenticated: true,
+        userPrefs: { onboardingCompleted: true, uiLanguage: 'en', spokenLanguage: 'en-US' },
+      })
+    );
+
+    render(<App />);
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    fireEvent.click(screen.getByLabelText('Test wake alarm'));
+
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+    for (let followUp = 1; followUp <= 5; followUp++) {
+      await act(async () => {
+        vi.advanceTimersByTime(35_000);
+      });
+      expect(speakSpy).toHaveBeenCalledTimes(followUp + 1);
+    }
   });
 });

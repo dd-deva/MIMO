@@ -98,6 +98,7 @@ export interface Alarm {
   id: string;
   hour: number; // 0..23
   minute: number; // 0..59
+  alarmDate?: string | null; // YYYY-MM-DD, one-time first ring date
   label: string;
   repeatDays: number[]; // 1=Mon .. 7=Sun
   enabled: boolean;
@@ -139,4 +140,6 @@ export interface ActiveAlarmSession {
   snoozeEndAt: number | null;
   isLimitReached: boolean;
   spokenMessage: string;
+  greetingHour?: number;
+  sessionGreeting?: string;
 }

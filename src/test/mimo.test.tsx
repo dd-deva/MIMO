@@ -396,6 +396,31 @@ describe('MIMO End-to-End UI Journey', () => {
     expect(speakSpy).not.toHaveBeenCalled();
     speakSpy.mockRestore();
   });
+
+  it('shows a user-friendly voice notice when ElevenLabs TTS fails and allows dismissing it', async () => {
+    const speakSpy = vi.spyOn(voiceEngine, 'speakText').mockImplementation(async (options) => {
+      options.onError?.('Sign in to your MIMO account to use ElevenLabs voice.');
+      options.onEnd?.();
+      return 'unavailable';
+    });
+
+    renderAuthenticatedApp();
+    await act(async () => {
+      fireEvent.click(screen.getByText(/Ready to make today amazing/i));
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByText('Sign in to your MIMO account to use ElevenLabs voice.')
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(
+      screen.queryByText('Sign in to your MIMO account to use ElevenLabs voice.')
+    ).not.toBeInTheDocument();
+
+    speakSpy.mockRestore();
+  });
 });
 
 describe('Weather location labels', () => {

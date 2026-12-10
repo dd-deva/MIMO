@@ -13,6 +13,8 @@ export interface NativeAlarmScheduleMeta {
   spokenLanguage?: string;
   speechRate?: number;
   speechPitch?: number;
+  speechVolume?: number;
+  soundEnabled?: boolean;
   wakeMessage?: string;
 }
 
@@ -27,6 +29,7 @@ interface MimoAlarmPluginInterface {
     id: string;
     hour: number;
     minute: number;
+    alarmDate?: string | null;
     label: string;
     repeatDays: number[];
     voiceStyle: string;
@@ -36,6 +39,8 @@ interface MimoAlarmPluginInterface {
     spokenLanguage?: string;
     speechRate?: number;
     speechPitch?: number;
+    speechVolume?: number;
+    soundEnabled?: boolean;
     wakeMessage?: string;
   }): Promise<{ scheduled: boolean }>;
   scheduleSnooze(options: {
@@ -57,7 +62,14 @@ interface MimoAlarmPluginInterface {
   }): Promise<{ scheduled: boolean; exact?: boolean }>;
   cancelReminder(options: { id: string }): Promise<{ cancelled: boolean }>;
   getPendingReminderActions(): Promise<{ actions: NativeReminderActionPayload[] }>;
-  speakNative(options: { text: string; lang: string; rate?: number; pitch?: number }): Promise<void>;
+  speakNative(options: {
+    text: string;
+    lang: string;
+    rate?: number;
+    pitch?: number;
+    alarmAudio?: boolean;
+    volume?: number;
+  }): Promise<void>;
   getAvailableTtsLanguages(): Promise<{ languages: string[]; missingDataLanguages?: string[] }>;
   openTtsSettings(): Promise<void>;
   stopNativeSpeech(): Promise<void>;
@@ -119,6 +131,20 @@ export function formatNextAlarmDateTime(nextAt: Date, locale?: string): string {
 export function getNextAlarmOccurrence(alarm: Alarm, now = new Date()): Date | null {
   if (!alarm.enabled) return null;
 
+  let selectedAlarmDate: Date | null = null;
+  if (alarm.alarmDate) {
+    const [year, month, day] = alarm.alarmDate.split('-').map(Number);
+    const selectedDate = new Date(year, month - 1, day, alarm.hour, alarm.minute, 0, 0);
+    if (
+      Number.isFinite(selectedDate.getTime()) &&
+      formatLocalYmd(selectedDate) === alarm.alarmDate &&
+      selectedDate.getTime() > now.getTime()
+    ) {
+      if (alarm.skipNextDate !== alarm.alarmDate) return selectedDate;
+      selectedAlarmDate = new Date(year, month - 1, day, 0, 0, 0, 0);
+    }
+  }
+
   const base = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
 
   for (let offset = 0; offset <= 14; offset++) {
@@ -127,6 +153,7 @@ export function getNextAlarmOccurrence(alarm: Alarm, now = new Date()): Date | n
     if (candidate.getTime() <= now.getTime()) continue;
 
     const dateStr = formatLocalYmd(candidate);
+    if (selectedAlarmDate && candidate.getTime() < selectedAlarmDate.getTime()) continue;
     if (alarm.skipNextDate && alarm.skipNextDate === dateStr) continue;
 
     // JS getDay(): 0=Sun .. 6=Sat -> map to 1=Mon .. 7=Sun
@@ -187,6 +214,7 @@ export async function syncAlarmWithDeviceScheduler(
       id: alarm.id,
       hour: alarm.hour,
       minute: alarm.minute,
+      alarmDate: alarm.alarmDate,
       label: alarm.label,
       repeatDays: alarm.repeatDays,
       voiceStyle: alarm.voiceStyle,
@@ -196,6 +224,8 @@ export async function syncAlarmWithDeviceScheduler(
       spokenLanguage: meta?.spokenLanguage,
       speechRate: meta?.speechRate,
       speechPitch: meta?.speechPitch,
+      speechVolume: meta?.speechVolume,
+      soundEnabled: meta?.soundEnabled,
       wakeMessage: meta?.wakeMessage,
     });
   } catch {
@@ -217,11 +247,13 @@ export async function speakNativeVoice(
   text: string,
   lang: string,
   rate?: number,
-  pitch?: number
+  pitch?: number,
+  alarmAudio = false,
+  volume = 1
 ): Promise<boolean> {
   if (!isNativeAndroid()) return false;
   try {
-    await MimoAlarmPlugin.speakNative({ text, lang, rate, pitch });
+    await MimoAlarmPlugin.speakNative({ text, lang, rate, pitch, alarmAudio, volume });
     return true;
   } catch {
     return false;

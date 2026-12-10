@@ -275,6 +275,7 @@ body,
   border: 1px solid var(--mimo-border);
   border-radius: var(--mimo-radius-pill);
   padding: 12px 16px;
+  overflow: hidden;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -285,13 +286,45 @@ body,
 
 .mimo-input-wrap input,
 .mimo-input-wrap select {
+  appearance: none;
+  -webkit-appearance: none;
   border: none;
+  border-radius: 0;
   background: transparent;
+  background-color: transparent !important;
+  box-shadow: none !important;
   outline: none;
   width: 100%;
+  min-width: 0;
   font-family: inherit;
   font-size: 15px;
   color: var(--mimo-text);
+  caret-color: var(--mimo-primary);
+}
+
+.mimo-input-wrap input::placeholder {
+  color: var(--mimo-muted);
+  opacity: 0.78;
+}
+
+.mimo-input-wrap input:focus,
+.mimo-input-wrap input:focus-visible,
+.mimo-input-wrap select:focus,
+.mimo-input-wrap select:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+.mimo-input-wrap input:-webkit-autofill,
+.mimo-input-wrap input:-webkit-autofill:hover,
+.mimo-input-wrap input:-webkit-autofill:focus,
+.mimo-input-wrap input:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--mimo-text) !important;
+  caret-color: var(--mimo-primary) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--mimo-field) inset !important;
+  box-shadow: 0 0 0 1000px var(--mimo-field) inset !important;
+  transition: background-color 99999s ease-in-out 0s;
 }
 
 .mimo-toggle {
@@ -669,51 +702,4 @@ button:focus-visible,
   font-size: 13px;
   font-weight: 600;
   line-height: 1.45;
-}
-
-
-/* Keep browser/Android autofill visually inside the themed MIMO field. */
-.mimo-input-wrap input,
-.mimo-input-wrap select {
-  min-width: 0;
-  color: var(--mimo-text);
-  background-color: transparent;
-  color-scheme: light;
-}
-
-:root[data-theme='dark'] .mimo-input-wrap input,
-:root[data-theme='dark'] .mimo-input-wrap select {
-  color: var(--mimo-text);
-  background-color: transparent;
-  color-scheme: dark;
-}
-
-:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill,
-:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill:hover,
-:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill:focus,
-:root[data-theme='dark'] .mimo-input-wrap input:-webkit-autofill:active {
-  -webkit-text-fill-color: var(--mimo-text);
-  caret-color: var(--mimo-text);
-  -webkit-box-shadow: 0 0 0 1000px var(--mimo-field) inset;
-  box-shadow: 0 0 0 1000px var(--mimo-field) inset;
-  border-radius: inherit;
-  transition: background-color 9999s ease-out 0s;
-}
-
-:root[data-theme='dark'] .mimo-input-wrap input::placeholder {
-  color: var(--mimo-muted);
-  opacity: 1;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill,
-  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill:hover,
-  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill:focus,
-  :root[data-theme='system'] .mimo-input-wrap input:-webkit-autofill:active {
-    -webkit-text-fill-color: var(--mimo-text);
-    caret-color: var(--mimo-text);
-    -webkit-box-shadow: 0 0 0 1000px var(--mimo-field) inset;
-    box-shadow: 0 0 0 1000px var(--mimo-field) inset;
-    border-radius: inherit;
-  }
 }

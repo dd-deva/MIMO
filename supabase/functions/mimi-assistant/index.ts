@@ -6,6 +6,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 const TOOL_DECLARATIONS = [
@@ -129,15 +130,15 @@ serve(async (req) => {
     const reminders = Array.isArray(body.reminders) ? body.reminders.slice(0, 25) : [];
     const weather = body.weather && typeof body.weather === 'object' ? body.weather : null;
     const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
-    const prompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 3000) : '';
+    const prompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 600) : '';
 
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
     if (!geminiApiKey || !prompt) {
       return new Response(
         JSON.stringify({
           reply: null,
+          reason: !geminiApiKey ? 'missing_gemini_api_key' : 'empty_prompt',
           source: 'client-localized-fallback',
-          userId: userData.user.id,
         }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -151,17 +152,19 @@ serve(async (req) => {
       `Real reminders/tasks: ${JSON.stringify(reminders)}.`,
       `Real weather: ${JSON.stringify(weather)}.`,
       'Rules:',
-      '1. Identify the language of the latest user message on every turn and answer in that same language and writing system, regardless of the saved app language. Understand mixed-language speech naturally; for Tamil-English/Tanglish, reply in conversational Tamil unless the user clearly asks for English. Do not mention language detection or technical implementation.',
+      spokenLanguage === 'auto' || body.autoDetectLanguage
+        ? '1. Automatically detect the language the user is speaking (English, Tamil, Tanglish/mixed Tamil-English, Hindi, Malayalam, Telugu, Kannada, etc.). Reply naturally in that SAME language using its proper native script (Tamil in தமிழ், Hindi in हिन्दी, Malayalam in മലയാളം, Telugu in తెలుగు, Kannada in ಕನ್ನಡ, English in English).'
+        : `1. Understand the user's latest message in any language, and reply naturally in "${spokenLanguage}" using its proper native script.`,
       '2. Answer general knowledge, educational, technical, coding, science, everyday, and personal questions directly, helpfully, and conversationally using conversation history for follow-ups.',
       '3. For schedule/alarm/reminder/weather questions, use ONLY the real alarms, reminders, and weather provided above. Never invent events or weather.',
-      '4. Only call tools (set_alarm, delete_alarm, create_reminder, complete_reminder, get_weather, change_voice) when the user genuinely asks for that app action. Never treat a general question as an alarm/reminder command. If details like date, time, or title are missing, call ask_clarification.',
+      '4. Only call tools (set_alarm, delete_alarm, create_reminder, complete_reminder, get_weather, change_voice) when the user genuinely asks for that app action. Never guess a default time for an alarm—if time is missing, call ask_clarification asking "What time should I set your alarm?".',
       '5. Never claim an alarm or reminder was saved, scheduled, or completed—a tool call only asks the device to confirm and execute the real action.',
     ].join('\n');
 
     const contents = [
       ...history.map((m: { role?: string; text?: string }) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(m.text ?? '').slice(0, 1000) }],
+        parts: [{ text: String(m.text ?? '').slice(0, 400) }],
       })),
       { role: 'user', parts: [{ text: prompt }] },
     ];
@@ -180,8 +183,16 @@ serve(async (req) => {
     );
 
     if (!llmRes.ok) {
+      const reason =
+        llmRes.status === 401 || llmRes.status === 403
+          ? 'gemini_api_key_rejected'
+          : llmRes.status === 404
+            ? 'gemini_model_unavailable'
+            : llmRes.status === 429
+              ? 'gemini_quota_exceeded'
+              : 'gemini_service_error';
       return new Response(
-        JSON.stringify({ reply: null, source: 'client-localized-fallback', upstreamStatus: llmRes.status }),
+        JSON.stringify({ reply: null, reason, source: 'server-error' }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
@@ -200,7 +211,7 @@ serve(async (req) => {
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   } catch (error) {
-    return new Response(JSON.stringify({ reply: null, source: 'client-localized-fallback', error: 'Assistant temporarily unavailable. Please try again.' }), {
+    return new Response(JSON.stringify({ error: error instanceof Error ? error.message : 'Assistant error' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });

@@ -17,7 +17,8 @@ import {
   Cloud,
 } from 'lucide-react';
 import { MimiCharacter } from '../components/MimiCharacter';
-import { formatNextAlarmDateTime, getNextAlarmOccurrence } from '../services/alarmEngine';
+import { AlarmTimeDatePicker } from '../components/AlarmTimeDatePicker';
+import { formatLocalYmd, formatNextAlarmDateTime, getNextAlarmOccurrence } from '../services/alarmEngine';
 import { useMimo } from '../state/MimoContext';
 import type { PersonalityType, VoiceStyle } from '../types/mimo';
 
@@ -465,7 +466,7 @@ export const ForgotPasswordSentScreen: React.FC = () => {
 };
 
 export const ResetPasswordScreen: React.FC = () => {
-  const { state, navigate, updateAccountPassword } = useMimo();
+  const { navigate, updateAccountPassword } = useMimo();
   const [pw, setPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [showPw, setShowPw] = useState(false);
@@ -485,7 +486,7 @@ export const ResetPasswordScreen: React.FC = () => {
       return;
     }
     setBusy(true);
-    const res = await updateAccountPassword(pw);
+    const res = await updateAccountPassword(pw, { signOutAfter: true });
     setBusy(false);
     if (res.error) {
       setError(res.error);
@@ -493,7 +494,7 @@ export const ResetPasswordScreen: React.FC = () => {
     }
     setDone(true);
     window.setTimeout(() => {
-      navigate(state.isAuthenticated ? 'home' : 'login');
+      navigate('login');
     }, 900);
   };
 
@@ -860,8 +861,9 @@ export const OnboardingAlarmScreen: React.FC = () => {
   const [hour12, setHour12] = useState(6);
   const [minute, setMinute] = useState(30);
   const [period, setPeriod] = useState<'AM' | 'PM'>('AM');
+  const [alarmDate, setAlarmDate] = useState(formatLocalYmd(new Date()));
   const [repeatDays, setRepeatDays] = useState<number[]>([1, 2, 3, 4, 5]);
-  const [label, setLabel] = useState('Morning Routine');
+  const alarmLabel = state.alarms[0]?.label ?? 'Morning Routine';
 
   const dayLabels = [
     { d: 1, t: 'M' },
@@ -878,7 +880,8 @@ export const OnboardingAlarmScreen: React.FC = () => {
     id: 'onboarding-preview',
     hour: h24Preview,
     minute,
-    label,
+    alarmDate,
+    label: alarmLabel,
     repeatDays,
     enabled: true,
     voiceStyle: state.voicePrefs.voiceStyle,
@@ -894,7 +897,8 @@ export const OnboardingAlarmScreen: React.FC = () => {
       {
         hour: h24,
         minute,
-        label: label.trim() || 'Morning Routine',
+        alarmDate,
+        label: alarmLabel,
         repeatDays,
         enabled: true,
         voiceStyle: state.voicePrefs.voiceStyle,
@@ -922,68 +926,16 @@ export const OnboardingAlarmScreen: React.FC = () => {
         </div>
       </div>
 
-      <div className="mimo-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: 18 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <input
-            type="number"
-            min={1}
-            max={12}
-            value={hour12}
-            onChange={(e) => setHour12(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
-            style={{
-              width: 74,
-              height: 62,
-              borderRadius: 16,
-              border: 'none',
-              background: '#f3f0ff',
-              textAlign: 'center',
-              fontSize: 30,
-              fontWeight: 800,
-              fontFamily: 'inherit',
-            }}
-          />
-          <span style={{ fontSize: 28, fontWeight: 800 }}>:</span>
-          <input
-            type="number"
-            min={0}
-            max={59}
-            value={String(minute).padStart(2, '0')}
-            onChange={(e) => setMinute(Math.max(0, Math.min(59, Number(e.target.value) || 0)))}
-            style={{
-              width: 74,
-              height: 62,
-              borderRadius: 16,
-              border: 'none',
-              background: '#f3f0ff',
-              textAlign: 'center',
-              fontSize: 30,
-              fontWeight: 800,
-              fontFamily: 'inherit',
-            }}
-          />
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, background: '#f3f0ff', padding: 4, borderRadius: 12 }}>
-          {(['AM', 'PM'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setPeriod(p)}
-              style={{
-                border: 'none',
-                borderRadius: 8,
-                padding: '6px 14px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                background: period === p ? 'var(--mimo-primary)' : 'transparent',
-                color: period === p ? '#fff' : 'var(--mimo-muted)',
-              }}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-      </div>
+      <AlarmTimeDatePicker
+        hour12={hour12}
+        minute={minute}
+        period={period}
+        alarmDate={alarmDate}
+        onHourChange={setHour12}
+        onMinuteChange={setMinute}
+        onPeriodChange={setPeriod}
+        onAlarmDateChange={setAlarmDate}
+      />
 
       <div className="mimo-card-sm">
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Repeat days</div>
@@ -1006,8 +958,8 @@ export const OnboardingAlarmScreen: React.FC = () => {
                   border: 'none',
                   fontWeight: 700,
                   cursor: 'pointer',
-                  background: on ? 'var(--mimo-primary)' : '#eeeaff',
-                  color: on ? '#fff' : 'var(--mimo-text)',
+                  background: on ? 'var(--mimo-primary)' : 'var(--mimo-primary-soft)',
+                  color: on ? 'var(--mimo-on-primary)' : 'var(--mimo-text)',
                 }}
               >
                 {item.t}
@@ -1016,18 +968,6 @@ export const OnboardingAlarmScreen: React.FC = () => {
           })}
         </div>
       </div>
-
-      <label style={{ fontSize: 14, fontWeight: 600 }}>
-        Alarm label (optional)
-        <div className="mimo-card-sm" style={{ marginTop: 6 }}>
-          <input
-            type="text"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            style={{ border: 'none', outline: 'none', width: '100%', fontFamily: 'inherit', fontSize: 15 }}
-          />
-        </div>
-      </label>
 
       {previewNext && (
         <div style={{ fontSize: 12.5, color: 'var(--mimo-primary)', fontWeight: 600, textAlign: 'center' }}>

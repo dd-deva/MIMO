@@ -116,6 +116,50 @@ describe('Phase 3 Android Native Alarm & Reminder Bridge', () => {
     expect(next!.getMinutes()).toBe(30);
   });
 
+  it('uses the selected date for the first ring, then resumes repeat-day scheduling', async () => {
+    const { getNextAlarmOccurrence } = await import('../services/alarmEngine');
+    const alarm: Alarm = {
+      id: '10000000-0000-4000-8000-000000000002',
+      hour: 8,
+      minute: 0,
+      alarmDate: '2026-12-05',
+      label: 'Date-specific Wakeup',
+      repeatDays: [1],
+      enabled: true,
+      voiceStyle: 'gentle',
+      skipNextDate: null,
+      snoozeCount: 0,
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    const firstRing = getNextAlarmOccurrence(alarm, new Date(2026, 11, 1, 7, 0));
+    expect(firstRing).toEqual(new Date(2026, 11, 5, 8, 0));
+
+    const recurringRing = getNextAlarmOccurrence(alarm, new Date(2026, 11, 6, 7, 0));
+    expect(recurringRing).toEqual(new Date(2026, 11, 7, 8, 0));
+  });
+
+  it('respects skipNextDate when it matches the selected first-ring date', async () => {
+    const { getNextAlarmOccurrence } = await import('../services/alarmEngine');
+    const alarm: Alarm = {
+      id: '10000000-0000-4000-8000-000000000003',
+      hour: 8,
+      minute: 0,
+      alarmDate: '2026-12-02',
+      label: 'Date-specific Wakeup',
+      repeatDays: [1],
+      enabled: true,
+      voiceStyle: 'gentle',
+      skipNextDate: '2026-12-02',
+      snoozeCount: 0,
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    expect(getNextAlarmOccurrence(alarm, new Date(2026, 11, 1, 7, 0))).toEqual(new Date(2026, 11, 7, 8, 0));
+  });
+
   it('dispatches native exact alarm, snooze, dismiss & cancel calls on Android and no-ops on web', async () => {
     const engine = await import('../services/alarmEngine');
     const alarm: Alarm = {
@@ -245,7 +289,9 @@ describe('Phase 3 Android Native Alarm & Reminder Bridge', () => {
     expect(spokenResult).toBe('spoken');
     voiceEngine.setNeuralTtsProvider(null);
 
+    vi.stubEnv('VITE_ENABLE_NEURAL_TTS', 'false');
     const notice = voiceEngine.getLanguageVoiceNotice('ta-IN', 'Tamil');
     expect(notice).toMatch(/Tamil/i);
+    vi.unstubAllEnvs();
   });
 });

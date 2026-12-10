@@ -12,7 +12,7 @@ export type VoiceCommandIntent =
   | { type: 'change_language'; langCode: string; bcp47: string; langName: string }
   | { type: 'open_sleep' }
   | { type: 'chat'; topic: 'greeting' | 'motivation' | 'wellbeing' | 'general' }
-  | { type: 'clarify'; prompt: string; pendingAction?: 'set_alarm' | 'create_reminder'; draftTitle?: string }
+  | { type: 'clarify'; prompt: string; pendingAction?: 'set_alarm' | 'create_reminder' | 'choose_voice'; draftTitle?: string }
   | { type: 'unknown'; prompt: string };
 
 export interface VoiceCommandResult {
@@ -23,17 +23,17 @@ export interface VoiceCommandResult {
 }
 
 export function parseTimeFromText(text: string): { hour: number; minute: number } | null {
-  const m = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?\b/i);
+  const m = text.match(/(?:^|[^\w:])(\d{1,2})(?::(\d{2}))?(?![:\d])\s*(a\.?m\.?|p\.?m\.?)?\b/i);
   if (!m) return null;
   let hour = parseInt(m[1], 10);
   const minute = m[2] ? parseInt(m[2], 10) : 0;
   const ampm = m[3]?.replace(/\./g, '').toLowerCase();
 
   if (minute < 0 || minute > 59) return null;
+  if (ampm && (hour < 1 || hour > 12)) return null;
   if (ampm === 'pm' && hour < 12) hour += 12;
   if (ampm === 'am' && hour === 12) hour = 0;
-  if (!ampm && hour > 23) return null;
-  if (ampm && (hour < 0 || hour > 23)) return null;
+  if (!ampm && (hour < 0 || hour > 23)) return null;
 
   return { hour, minute };
 }
@@ -135,9 +135,9 @@ export function parseVoiceCommand(rawText: string, existingAlarms: Alarm[]): Voi
         intent: {
           type: 'clarify',
           pendingAction: 'set_alarm',
-          prompt: 'What time should I set the alarm for? For example, say "6:30 AM".',
+          prompt: 'What time should I set your alarm?',
         },
-        reply: 'What time should I set the alarm for? For example, say "6:30 AM".',
+        reply: 'What time should I set your alarm?',
         expression: 'idle',
       };
     }
@@ -228,6 +228,40 @@ if (/\bremind me (to|about|at)\b|\b(set|create|add) (a )?reminder\b/i.test(lower
     };
   }
 
+  // Change voice personality (Friendly, Calm, Gentle/Caring/Soft, Strict, Motivational) or tone
+  if (/\b(friendly|calm|gentle|caring|motivational|strict)\b/i.test(lower) && /\b(voice|personality|tone|style|be|switch|change|make)\b/i.test(lower)) {
+    const toneMatch = lower.match(/\b(friendly|calm|gentle|caring|motivational|strict)\b/i)?.[1].toLowerCase();
+    return {
+      intent: {
+        type: 'change_voice_tone',
+        tone:
+          toneMatch === 'caring' || toneMatch === 'calm' || toneMatch === 'gentle'
+            ? 'soft'
+            : toneMatch === 'strict'
+              ? 'firm'
+              : toneMatch === 'motivational'
+                ? 'energetic'
+                : 'natural',
+      },
+      reply: `Sure! I switched my voice to ${toneMatch}.`,
+      expression: toneMatch === 'strict' ? 'strict' : 'caring',
+    };
+  }
+
+  // Ask which voice style when user says "change your voice" without specifying a style
+  if (/\b(change|switch|update|select|choose)\b.*\b(your |my )?(voice|personality|tone|style)\b/i.test(lower)) {
+    const prompt = 'Which voice style would you prefer? You can choose Friendly, Calm, Gentle (Caring), Strict, or Motivational.';
+    return {
+      intent: {
+        type: 'clarify',
+        pendingAction: 'choose_voice',
+        prompt,
+      },
+      reply: prompt,
+      expression: 'idle',
+    };
+  }
+
   // Change voice tone
   if (/\bvoice\b.*\b(soft|natural|energetic|firm)\b/i.test(lower)) {
     const toneMatch = lower.match(/\b(soft|natural|energetic|firm)\b/i);
@@ -285,6 +319,6 @@ if (/\bremind me (to|about|at)\b|\b(set|create|add) (a )?reminder\b/i.test(lower
       topic: 'general',
     },
     reply: 'I am here to help! Ask me about your alarms, reminders, progress, weather, or just chat with me.',
-    expression: 'talking',
+    expression: 'happy',
   };
 }
