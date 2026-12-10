@@ -935,8 +935,8 @@ export const AlarmFormScreen: React.FC = () => {
   );
 };
 
-const WAKE_NO_RESPONSE_DELAY_MS = 30 * 60 * 1000;
-const MAX_WAKE_FOLLOWUPS = 1;
+const WAKE_NO_RESPONSE_DELAY_MS = 5 * 60 * 1000;
+const MAX_WAKE_FOLLOWUPS = 3;
 
 export const AlarmRingingScreen: React.FC = () => {
   const {
@@ -1171,7 +1171,7 @@ export const AlarmRingingScreen: React.FC = () => {
     };
   }, []);
 
-  // Wait 5 seconds after Mimi finishes speaking before gently prompting again (up to MAX_WAKE_FOLLOWUPS)
+  // Give the user up to three spaced wake-up prompts if they do not respond.
   useEffect(() => {
     if (isSpeaking) {
       clearFollowUpTimer();
@@ -1184,6 +1184,7 @@ export const AlarmRingingScreen: React.FC = () => {
       void startWakeListening();
     }
 
+    const followUpDelayMs = (nextCount: number) => nextCount * 5 * 60 * 1000;
     followUpTimerRef.current = window.setTimeout(() => {
       const nextAttempt = followUpCount + 1;
       setFollowUpCount(nextAttempt);
@@ -1200,7 +1201,7 @@ export const AlarmRingingScreen: React.FC = () => {
       });
       setWakeBubble(followMsg);
       void speakAsMimi(followMsg, 'caring', activeLang);
-    }, WAKE_NO_RESPONSE_DELAY_MS);
+    }, followUpDelayMs(followUpCount + 1));
 
     return () => {
       clearFollowUpTimer();
