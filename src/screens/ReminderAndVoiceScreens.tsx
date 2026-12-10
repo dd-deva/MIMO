@@ -414,12 +414,11 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
           setListeningState(phase === 'listening');
           setProcessingState(phase === 'processing');
         },
-        onPartial: (partial) => {
-          setInputText(partial);
+        onPartial: () => {
+          // Keep live speech transcription private; show only Mimi's response.
         },
         onResult: (transcript) => {
           setListeningState(false);
-          setInputText(transcript);
           setMicNote(null);
           void executeRef.current(transcript);
         },
@@ -525,7 +524,6 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
         setListeningState(false);
         recRef.current = null;
         rec.stop();
-        setInputText(transcript);
         setMicNote(null);
         void executeRef.current(transcript);
       };
@@ -647,11 +645,11 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
                 ? 'Speaking...'
                 : t.tapToSpeak}
         </p>
-        {history.length > 0 && (
+        {history.some((turn) => turn.role === 'assistant') && (
           <div style={{ marginTop: 10, maxHeight: 84, overflowY: 'auto', textAlign: 'left', fontSize: 12, color: 'var(--mimo-muted)', borderTop: '1px solid #f0ecfb', paddingTop: 8 }}>
-            {history.slice(-4, -1).map((turn, idx) => (
+            {history.filter((turn) => turn.role === 'assistant').slice(-3).map((turn, idx) => (
               <div key={idx} style={{ marginBottom: 4 }}>
-                <strong>{turn.role === 'user' ? 'You' : 'Mimi'}:</strong> {turn.text}
+                <strong>Mimi:</strong> {turn.text}
               </div>
             ))}
           </div>
@@ -731,7 +729,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
           className="mimo-chip"
           style={{ background: '#fff', boxShadow: '0 4px 12px rgba(40,20,100,0.06)' }}
           disabled={processing || speaking}
-          onClick={() => void executeCommand('Change your voice to soft')}
+          onClick={() => void executeCommand('I want to change your voice. What voice styles can I choose?')}
         >
           🎙 Change my voice
         </button>
