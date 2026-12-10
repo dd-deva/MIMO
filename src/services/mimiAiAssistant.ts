@@ -1,8 +1,9 @@
-import { detectSpokenLanguage, getLanguageForLocale, SUPPORTED_LANGUAGES } from '../i18n/languages';
+import { detectSpokenLanguage, getLanguageForLocale, normalizeProfileName, SUPPORTED_LANGUAGES } from '../i18n/languages';
 import { formatLocalYmd, formatTime12h } from './alarmEngine';
 import { isValidReminderDate, isValidReminderTime } from './reminderEngine';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { parseTimeFromText, parseVoiceCommand } from './voiceCommandEngine';
+import { fetchWeatherByCity } from './weatherService';
 import type {
   Alarm,
   MimiExpression,
@@ -23,8 +24,16 @@ export interface AssistantTurn {
 }
 
 export interface AssistantPendingClarification {
-  action: 'set_alarm' | 'create_reminder';
+  action:
+    | 'set_alarm'
+    | 'set_alarm_ampm'
+    | 'create_reminder'
+    | 'choose_voice'
+    | 'choose_language'
+    | 'enter_weather_city';
   draftTitle?: string;
+  draftHour?: number;
+  draftMinute?: number;
 }
 
 export type AssistantPendingConfirmation =
@@ -86,6 +95,21 @@ function getConfirmationReply(action: AssistantPendingConfirmation, langCode: st
     if (action.action === 'set_alarm') return 'क्या मैं यह अलार्म सेट करूँ?';
     if (action.action === 'create_reminder') return `क्या मैं "${action.title}" रिमाइंडर जोड़ दूँ?`;
     return `क्या मैं "${action.title}" रिमाइंडर को पूरा चिह्नित करूँ?`;
+  }
+  if (base === 'ml') {
+    if (action.action === 'set_alarm') return 'ഈ അലാം സെറ്റ് ചെയ്യട്ടെ?';
+    if (action.action === 'create_reminder') return `"${action.title}" ഓർമ്മപ്പെടുത്തൽ ചേർക്കട്ടെ?`;
+    return `"${action.title}" പൂർത്തിയായതായി അടയാളപ്പെടുത്തട്ടെ?`;
+  }
+  if (base === 'te') {
+    if (action.action === 'set_alarm') return 'ఈ అలారం సెట్ చేయమంటారా?';
+    if (action.action === 'create_reminder') return `"${action.title}" రిమైండర్ జోడించమంటారా?`;
+    return `"${action.title}" పూర్తయినట్లు గుర్తించమంటారా?`;
+  }
+  if (base === 'kn') {
+    if (action.action === 'set_alarm') return 'ಈ ಅಲಾರಂ ಅನ್ನು ಸೆಟ್ ಮಾಡಲೇ?';
+    if (action.action === 'create_reminder') return `"${action.title}" ಜ್ಞಾಪನೆಯನ್ನು ಸೇರಿಸಲೇ?`;
+    return `"${action.title}" ಪೂರ್ಣಗೊಂಡಿದೆ ಎಂದು ಗುರುತಿಸಲೇ?`;
   }
   if (action.action === 'set_alarm') {
     const time = formatTime12h(action.hour, action.minute);
@@ -202,10 +226,153 @@ export async function runMimiAssistantTurn(params: {
     };
   }
 
-  // Resolve pending multi-turn clarification first if user supplied time or title
+  // Resolve pending multi-turn clarification first if user supplied time, title, voice, or language
   if (params.pendingClarification) {
+    if (params.pendingClarification.action === 'choose_voice') {
+      const lowerRaw = raw.toLowerCase();
+      let picked: PersonalityType | null = null;
+      if (/\bfriendly\b/i.test(lowerRaw)) picked = 'friendly';
+      else if (/\bcalm\b/i.test(lowerRaw)) picked = 'calm';
+      else if (/\b(caring|soft|gentle)\b/i.test(lowerRaw)) picked = 'caring';
+      else if (/\bstrict\b/i.test(lowerRaw)) picked = 'strict';
+      else if (/\bmotivational\b/i.test(lowerRaw)) picked = 'motivational';
+
+      if (picked) {
+        const toneMap: Record<PersonalityType, VoiceTone> = {
+          friendly: 'natural',
+          caring: 'soft',
+          calm: 'soft',
+          strict: 'firm',
+          motivational: 'energetic',
+        };
+        params.actions.updateVoicePrefs({ personality: picked, voiceTone: toneMap[picked] });
+        const label =
+          picked === 'caring'
+            ? 'Caring / Soft'
+            : picked.charAt(0).toUpperCase() + picked.slice(1);
+        return {
+          reply: `Got it! Switched my voice to ${label}. All future replies and alarms will use this style.`,
+          expression: picked === 'strict' ? 'strict' : 'caring',
+          usedBackendAi: false,
+          detectedLanguage: resolvedLanguage,
+          pendingClarification: null,
+        };
+      }
+      return {
+        reply: 'Please choose Friendly, Calm, Caring / Soft (Gentle), Strict, or Motivational.',
+        expression: 'idle',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: { action: 'choose_voice' },
+      };
+    }
+
+    if (params.pendingClarification.action === 'enter_weather_city') {
+      const cityWeather = await fetchWeatherByCity(raw);
+      const reply =
+        cityWeather.status === 'ready'
+          ? `It's ${cityWeather.temperatureC}°C (${cityWeather.summary}) in ${cityWeather.locationLabel ?? raw}.`
+          : cityWeather.errorMessage || `I couldn't fetch weather for "${raw}". Please try another city name.`;
+      return {
+        reply,
+        expression: cityWeather.status === 'ready' ? 'happy' : 'concerned',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: cityWeather.status === 'ready' ? null : { action: 'enter_weather_city' },
+      };
+    }
+
+    if (params.pendingClarification.action === 'set_alarm_ampm') {
+      const draftHour = params.pendingClarification.draftHour ?? 7;
+      const draftMinute = params.pendingClarification.draftMinute ?? 0;
+      const hasAm = /\b(a\.?m\.?|morning)\b/i.test(raw);
+      const hasPm = /\b(p\.?m\.?|evening|night|afternoon)\b/i.test(raw);
+      if (!hasAm && !hasPm) {
+        const h12 = draftHour % 12 === 0 ? 12 : draftHour % 12;
+        return {
+          reply: `Did you mean ${h12}:${String(draftMinute).padStart(2, '0')} AM or PM?`,
+          expression: 'idle',
+          usedBackendAi: false,
+          detectedLanguage: resolvedLanguage,
+          pendingClarification: params.pendingClarification,
+        };
+      }
+      let finalHour = draftHour % 12;
+      if (hasPm) finalHour += 12;
+      const pendingConfirmation: AssistantPendingConfirmation = {
+        action: 'set_alarm',
+        hour: finalHour,
+        minute: draftMinute,
+        label: 'Voice Alarm',
+        repeatDays: [1, 2, 3, 4, 5],
+      };
+      return {
+        reply: getConfirmationReply(pendingConfirmation, resolvedLanguage),
+        expression: 'idle',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: null,
+        pendingConfirmation,
+      };
+    }
+
+    if (params.pendingClarification.action === 'choose_language') {
+      const lowerRaw = raw.toLowerCase();
+      if (/\b(auto|automatic|detect)\b/i.test(lowerRaw)) {
+        params.actions.updateSpokenLanguage('auto');
+        return {
+          reply: 'Switched to Auto-detect! Speak in English, Tamil, Hindi, or any supported language and I will match it.',
+          expression: 'happy',
+          usedBackendAi: false,
+          detectedLanguage: 'auto',
+          pendingClarification: null,
+        };
+      }
+      const matched = SUPPORTED_LANGUAGES.find(
+        (l) => lowerRaw.includes(l.name.toLowerCase()) || lowerRaw.includes(l.nativeName.toLowerCase()) || lowerRaw.includes(l.bcp47.toLowerCase())
+      );
+      if (matched) {
+        params.actions.updateSpokenLanguage(matched.bcp47);
+        const confirmMap: Record<string, string> = {
+          ta: 'சரி! இனி தமிழ் மொழியில் பேசுகிறேன்.',
+          hi: 'ठीक है! अब मैं हिन्दी में बात करूँगी।',
+          ml: 'ശരി! ഇനി മലയാളത്തിൽ സംസാരിക്കാം.',
+          te: 'సరే! ఇకపై తెలుగులో మాట్లాడుతాను.',
+          kn: 'ಸರಿ! ಇನ್ನು ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡುತ್ತೇನೆ.',
+        };
+        return {
+          reply: confirmMap[matched.code] ?? `Language updated to ${matched.name}! I'll speak ${matched.name} from now on.`,
+          expression: 'happy',
+          usedBackendAi: false,
+          detectedLanguage: matched.bcp47,
+          pendingClarification: null,
+        };
+      }
+      return {
+        reply: 'Which language would you like? Try English, Tamil, Hindi, Malayalam, Telugu, Kannada, French, or Spanish.',
+        expression: 'idle',
+        usedBackendAi: false,
+        detectedLanguage: resolvedLanguage,
+        pendingClarification: { action: 'choose_language' },
+      };
+    }
+
     const time = parseTimeFromText(raw);
     if (params.pendingClarification.action === 'set_alarm' && time) {
+      const explicitPeriod = /\b(a\.?m\.?|p\.?m\.?|morning|afternoon|evening|night)\b/i.test(raw);
+      if (!explicitPeriod && time.hour >= 1 && time.hour <= 12) {
+        return {
+          reply: `Did you mean ${time.hour}:${String(time.minute).padStart(2, '0')} AM or PM?`,
+          expression: 'idle',
+          usedBackendAi: false,
+          detectedLanguage: resolvedLanguage,
+          pendingClarification: {
+            action: 'set_alarm_ampm',
+            draftHour: time.hour,
+            draftMinute: time.minute,
+          },
+        };
+      }
       const pendingConfirmation: AssistantPendingConfirmation = {
         action: 'set_alarm',
         hour: time.hour,
@@ -245,8 +412,69 @@ export async function runMimiAssistantTurn(params: {
     }
   }
 
+  if (earlyParsed.intent.type === 'chat' && earlyParsed.intent.topic !== 'general') {
+    const base = resolvedLanguage.split('-')[0].toLowerCase();
+    const cleanName = normalizeProfileName(params.userName);
+    const localizedReply =
+      base === 'ta'
+        ? earlyParsed.intent.topic === 'greeting'
+          ? `வணக்கம்${cleanName ? ` ${cleanName}` : ''}! நான் மிமி. அலாரம், நினைவூட்டல் அல்லது பொது கேள்விகள் எதுவும் கேளுங்கள்!`
+          : earlyParsed.intent.topic === 'wellbeing'
+            ? 'நான் நலமாக இருக்கிறேன்! நீங்கள் எப்படி இருக்கிறீர்கள்? இன்னைக்கு என்ன உதவி செய்யட்டும்?'
+            : 'நீங்கள் சிறப்பாக செயல்படுவீர்கள்! ஒரு சிறிய அடி எடுத்து வையுங்கள், நான் கூடவே இருக்கிறேன்!'
+        : base === 'hi'
+          ? earlyParsed.intent.topic === 'greeting'
+            ? `नमस्ते${cleanName ? ` ${cleanName}` : ''}! मैं मिमी हूँ। अलार्म, रिमाइंडर या कोई भी सवाल पूछें!`
+            : earlyParsed.intent.topic === 'wellbeing'
+              ? 'मैं बिल्कुल ठीक हूँ! आप कैसे हैं? आज मैं आपकी क्या मदद कर सकती हूँ?'
+              : 'आप ज़रूर कर सकते हैं! बस एक छोटा कदम उठाएँ, मैं आपके साथ हूँ!'
+          : earlyParsed.reply.replace(
+              /^Hey there! Ready whenever you are—need an alarm, a reminder, or a quick chat\?$/,
+              `Hey${cleanName ? `, ${cleanName}` : ''}! I'm doing great and ready to help. What would you like to do today?`
+            );
+    return {
+      reply: localizedReply,
+      expression: earlyParsed.expression,
+      usedBackendAi: false,
+      detectedLanguage: resolvedLanguage,
+      pendingClarification: null,
+    };
+  }
+
+  if (
+    earlyParsed.intent.type === 'clarify' &&
+    (earlyParsed.intent.pendingAction === 'set_alarm' || earlyParsed.intent.pendingAction === 'choose_voice')
+  ) {
+    return {
+      reply: earlyParsed.reply,
+      expression: earlyParsed.expression,
+      usedBackendAi: false,
+      detectedLanguage: resolvedLanguage,
+      pendingClarification: { action: earlyParsed.intent.pendingAction },
+    };
+  }
+
+  let backendReason: string | null = null;
+  const canTryBackend =
+    Boolean(isSupabaseConfigured && supabase) &&
+    earlyParsed.intent.type === 'chat' &&
+    earlyParsed.intent.topic === 'general' &&
+    (typeof navigator === 'undefined' || navigator.onLine);
+  let hasAuthSession = false;
+
+  if (canTryBackend && supabase) {
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      hasAuthSession = Boolean(data.session);
+      if (error) backendReason = error.message;
+      else if (!data.session) backendReason = 'authentication_required';
+    } catch {
+      backendReason = 'authentication_session_unavailable';
+    }
+  }
+
   // 1. Try secure Supabase Edge Function AI model with structured tool calling when online & configured
-  if (isSupabaseConfigured && supabase && (typeof navigator === 'undefined' || navigator.onLine)) {
+  if (canTryBackend && hasAuthSession && supabase) {
     try {
       const now = new Date();
       const { data, error } = await supabase.functions.invoke('mimi-assistant', {
@@ -286,6 +514,12 @@ export async function runMimiAssistantTurn(params: {
           history: params.history.slice(-8),
         },
       });
+
+      if (data && typeof data.reason === 'string') {
+        backendReason = data.reason;
+      }
+
+      if (error) backendReason = error.message;
 
       if (!error && data && (data.reply || data.toolCall)) {
         const toolCall = data.toolCall as { name: string; args?: Record<string, unknown> } | null;
@@ -386,10 +620,19 @@ export async function runMimiAssistantTurn(params: {
             case 'get_weather': {
               const refreshed = await params.actions.refreshWeather();
               const w = refreshed ?? params.weather;
+              if (w.status === 'permission_denied') {
+                return {
+                  reply:
+                    'Location permission is not enabled. Allow location in Settings, or tell me a city name (like Chennai or London) to check the weather.',
+                  expression: 'concerned',
+                  usedBackendAi: true,
+                  pendingClarification: { action: 'enter_weather_city' },
+                };
+              }
               const weatherReply =
                 w.status === 'ready'
                   ? `It's ${w.temperatureC}°C (${w.summary})${w.locationLabel ? ` in ${w.locationLabel}` : ''}.`
-                  : w.errorMessage || 'Enable location in Settings or pick a city to view weather.';
+                  : w.errorMessage || 'Weather data is currently unavailable.';
               return {
                 reply: weatherReply,
                 expression: w.status === 'ready' ? 'happy' : 'concerned',
@@ -402,6 +645,15 @@ export async function runMimiAssistantTurn(params: {
               const lang = SUPPORTED_LANGUAGES.find(
                 (l) => l.name.toLowerCase() === langName || l.bcp47.toLowerCase() === langName
               );
+              const hasVoiceChoice = Boolean(lang || args.voiceTone || args.personality);
+              if (!hasVoiceChoice) {
+                return {
+                  reply: 'Which voice style would you prefer? You can choose Friendly, Calm, Caring / Soft (Gentle), Strict, or Motivational.',
+                  expression: 'idle',
+                  usedBackendAi: true,
+                  pendingClarification: { action: 'choose_voice' },
+                };
+              }
               if (lang) params.actions.updateSpokenLanguage(lang.bcp47);
               if (args.voiceTone || args.personality) {
                 params.actions.updateVoicePrefs({
@@ -429,20 +681,20 @@ export async function runMimiAssistantTurn(params: {
           }
         }
 
-       if (typeof data.reply === 'string' && data.reply.trim()) {
-  const replyText = data.reply.trim();
-  const replyLang = isAuto ? detectSpokenLanguage(replyText) ?? resolvedLanguage : resolvedLanguage;
-  return {
-    reply: replyText,
-    expression: 'talking',
-    usedBackendAi: true,
-    detectedLanguage: replyLang,
-    pendingClarification: null,
-  };
-}
+        if (typeof data.reply === 'string' && data.reply.trim()) {
+          const replyText = data.reply.trim();
+          const replyLang = isAuto ? detectSpokenLanguage(replyText) ?? resolvedLanguage : resolvedLanguage;
+          return {
+            reply: replyText,
+            expression: 'happy',
+            usedBackendAi: true,
+            detectedLanguage: replyLang,
+            pendingClarification: null,
+          };
+        }
       }
     } catch {
-      // Graceful fallback to local NLU below
+      backendReason = 'assistant_service_unavailable';
     }
   }
 
@@ -527,10 +779,19 @@ export async function runMimiAssistantTurn(params: {
     case 'check_weather': {
       const refreshed = await params.actions.refreshWeather();
       const w = refreshed ?? params.weather;
+      if (w.status === 'permission_denied') {
+        return {
+          reply:
+            'Location permission is not enabled. Allow location in Settings, or tell me a city name (like Chennai or London) to check the weather.',
+          expression: 'concerned',
+          usedBackendAi: false,
+          pendingClarification: { action: 'enter_weather_city' },
+        };
+      }
       const weatherText =
         w.status === 'ready'
           ? `It's currently ${w.temperatureC}°C (${w.summary})${w.locationLabel ? ` in ${w.locationLabel}` : ''}.`
-          : w.errorMessage || 'Location permission is needed to fetch live weather.';
+          : w.errorMessage || 'Weather data is currently unavailable.';
       return {
         reply: weatherText,
         expression: w.status === 'ready' ? 'happy' : 'concerned',
@@ -580,17 +841,18 @@ export async function runMimiAssistantTurn(params: {
     }
     case 'chat': {
       const base = resolvedLanguage.split('-')[0].toLowerCase();
+      const cleanName = normalizeProfileName(params.userName);
       if (intent.topic !== 'general') {
         const localizedChat =
           base === 'ta'
             ? intent.topic === 'greeting'
-              ? `வணக்கம் ${params.userName || 'நண்பா'}! நான் மிமி. அலாரம், நினைவூட்டல் அல்லது பொது கேள்விகள் எதுவும் கேளுங்கள்!`
+              ? `வணக்கம்${cleanName ? ` ${cleanName}` : ''}! நான் மிமி. அலாரம், நினைவூட்டல் அல்லது பொது கேள்விகள் எதுவும் கேளுங்கள்!`
               : intent.topic === 'wellbeing'
                 ? 'நான் நலமாக இருக்கிறேன்! நீங்கள் எப்படி இருக்கிறீர்கள்? இன்னைக்கு என்ன உதவி செய்யட்டும்?'
                 : 'நீங்கள் சிறப்பாக செயல்படுவீர்கள்! ஒரு சிறிய அடி எடுத்து வையுங்கள், நான் கூடவே இருக்கிறேன்!'
             : base === 'hi'
               ? intent.topic === 'greeting'
-                ? `नमस्ते ${params.userName || 'दोस्त'}! मैं मिमी हूँ। अलार्म, रिमाइंडर या कोई भी सवाल पूछें!`
+                ? `नमस्ते${cleanName ? ` ${cleanName}` : ''}! मैं मिमी हूँ। अलार्म, रिमाइंडर या कोई भी सवाल पूछें!`
                 : intent.topic === 'wellbeing'
                   ? 'मैं बिल्कुल ठीक हूँ! आप कैसे हैं? आज मैं आपकी क्या मदद कर सकती हूँ?'
                   : 'आप ज़रूर कर सकते हैं! बस एक छोटा कदम उठाएँ, मैं आपके साथ हूँ!'
@@ -603,12 +865,48 @@ export async function runMimiAssistantTurn(params: {
           pendingClarification: null,
         };
       }
+      if (
+        !backendReason &&
+        /\b(two hours|2 hours|manage my time|time management|plan my (day|time)|finish my work|focus|productive|procrastinat|schedule my)\b/i.test(
+          raw
+        )
+      ) {
+        const pendingToday = params.reminders.filter((r) => r.dueDate === todayStr && !r.completed);
+        const taskHint =
+          pendingToday.length > 0
+            ? ` You have ${pendingToday.length} pending task${pendingToday.length > 1 ? 's' : ''} today (starting with "${pendingToday[0].title}").`
+            : '';
+        return {
+          reply: `Let's break it into focused blocks: pick your single highest-impact task first, work in 25-minute sprints with 5-minute breaks, and silence distractions.${taskHint} Would you like me to set a reminder for your next block?`,
+          expression: 'caring',
+          usedBackendAi: false,
+          detectedLanguage: resolvedLanguage,
+          pendingClarification: null,
+        };
+      }
+      const backendErrorMessages: Record<string, string> = {
+        missing_gemini_api_key:
+          'The server-side GEMINI_API_KEY secret is not configured on the Supabase mimi-assistant Edge Function. Add it in Supabase Dashboard → Edge Functions → Secrets.',
+        gemini_api_key_rejected:
+          'Gemini rejected the server-side API key. Verify GEMINI_API_KEY in Supabase Edge Function Secrets and confirm the Gemini API is enabled for its Google Cloud project.',
+        gemini_model_unavailable:
+          'The configured Gemini model is unavailable to this project. Check the model access enabled for the server-side Gemini API key.',
+        gemini_quota_exceeded:
+          'Gemini usage has reached its current quota. Review the Google AI project quota or billing configuration.',
+      };
       const reply =
-        base === 'ta'
-          ? 'பொதுக் கேள்விகளுக்கு Mimi AI சேவை தேவை (Supabase Edge Function + GEMINI_API_KEY). இப்போது அதை அணுக முடியவில்லை; அலாரங்கள் மற்றும் நினைவூட்டல்களில் உதவ முடியும்.'
-          : base === 'hi'
-            ? 'सामान्य सवालों के लिए Mimi AI सेवा चाहिए (Supabase Edge Function + GEMINI_API_KEY)। अभी संपर्क नहीं हो पाया, पर मैं अलार्म और रिमाइंडर में मदद कर सकती हूँ।'
-            : "I couldn't reach Mimi's AI service right now (requires Supabase sign-in & configured GEMINI_API_KEY), so I can't answer that general question offline. I can still set alarms and reminders!";
+        backendErrorMessages[backendReason ?? ''] ??
+        (!isSupabaseConfigured
+          ? 'General AI requires VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in the app environment, the deployed mimi-assistant Supabase Edge Function, and a server-side GEMINI_API_KEY secret.'
+          : backendReason === 'authentication_required'
+            ? 'Sign in to your MIMO account to use general AI questions. Alarm, reminder, and weather actions remain available locally.'
+            : backendReason === 'assistant_service_unavailable'
+              ? 'Mimi AI is temporarily unavailable. Check the deployed mimi-assistant Edge Function and its server-side Gemini configuration.'
+              : base === 'ta'
+                ? 'பொதுக் கேள்விகளுக்கு நீங்கள் Supabase கணக்கில் உள்நுழைந்து இணையத்தில் இருக்க வேண்டும். அலாரங்கள் மற்றும் நினைவூட்டல்களில் இப்போது உதவ முடியும்.'
+                : base === 'hi'
+                  ? 'सामान्य सवालों के जवाब के लिए Supabase साइन-इन और इंटरनेट आवश्यक है। अभी मैं अलार्म और रिमाइंडर में मदद कर सकती हूँ।'
+                  : "I couldn't reach Mimi's AI service right now. Check your internet connection or sign in to your Supabase account, or ask me to set an alarm, reminder, or check weather.");
       return {
         reply,
         expression: 'concerned',

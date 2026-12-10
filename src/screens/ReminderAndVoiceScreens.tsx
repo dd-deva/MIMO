@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { MimiCharacter } from '../components/MimiCharacter';
-import { detectSpokenLanguage, getLanguageForLocale, getUIStrings } from '../i18n/languages';
+import { detectSpokenLanguage, getLanguageForLocale, getUIStrings, SUPPORTED_LANGUAGES } from '../i18n/languages';
 import { formatLocalYmd } from '../services/alarmEngine';
 import { isValidReminderDate, isValidReminderTime } from '../services/reminderEngine';
 import {
@@ -33,6 +33,7 @@ import {
   subscribeNativeVoiceEvents,
 } from '../services/voiceBridge';
 import { getLanguageVoiceNotice } from '../services/voiceEngine';
+import { soundEngine } from '../services/soundEngine';
 import { useMimo } from '../state/MimoContext';
 import type { Reminder, ReminderCategory, ReminderRepeat } from '../types/mimo';
 
@@ -112,6 +113,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
     navigate,
     weather,
     mimiExpression,
+    isSpeaking,
     setMimiExpression,
     speakAsMimi,
     saveAlarm,
@@ -119,6 +121,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
     saveReminder,
     saveReminderAndNotify,
     toggleReminderComplete,
+    stopMimiSpeechAndSound,
     updateVoicePrefs,
     updateUserPrefs,
     updateNotifSettings,
@@ -148,7 +151,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
 
   const recRef = useRef<{ stop: () => void } | null>(null);
   const executeRef = useRef<(raw: string) => Promise<void>>(async () => {});
-  const startListeningRef = useRef<() => Promise<void>>(async () => {});
+  const startListeningRef = useRef<(playActivationSound?: boolean) => Promise<void>>(async () => {});
   const toggleVoiceRef = useRef<() => void>(() => {});
   const nativeEventsReadyRef = useRef<Promise<void>>(Promise.resolve());
   const listeningRef = useRef(false);
@@ -292,7 +295,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
       setMicNote(null);
       setBubble(`"${reply}"`);
       setHistory((prev) => [...prev.slice(-6), { role: 'assistant', text: reply }]);
-      setMimiExpression('happy', true);
+      setMimiExpression('happy', false);
       setSpeakingState(true);
       try {
         await speakAsMimi(reply, 'happy', activeSpokenLang);
@@ -331,7 +334,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
 
       setProcessingState(true);
       setSpeakingState(false);
-      setMimiExpression('talking');
+      setMimiExpression('idle', false);
 
       const isAuto = state.userPrefs.spokenLanguage.toLowerCase() === 'auto';
       const detectedInputLang = isAuto ? detectSpokenLanguage(trimmed) : null;
@@ -372,7 +375,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
       setPendingClarification(result.pendingClarification);
       setPendingConfirmation(result.pendingConfirmation ?? null);
       setHistory((prev) => [...prev.slice(-6), { role: 'user', text: trimmed }, { role: 'assistant', text: result.reply }]);
-      setMimiExpression(result.expression, true);
+      setMimiExpression(result.expression, false);
       setBubble(`"${result.reply}"`);
       setSpeakingState(true);
       await speakAsMimi(
@@ -389,7 +392,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
       setSpeakingState(false);
       commandInFlightRef.current = false;
       if (voiceConversationActiveRef.current) {
-        void startListeningRef.current();
+        void startListeningRef.current(false);
       }
     }
   };
@@ -408,12 +411,11 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
           setListeningState(phase === 'listening');
           setProcessingState(phase === 'processing');
         },
-        onPartial: (partial) => {
-          setInputText(partial);
+        onPartial: () => {
+          // Keep live partial transcription hidden so Voice screen displays only Mimi's responses
         },
         onResult: (transcript) => {
           setListeningState(false);
-          setInputText(transcript);
           setMicNote(null);
           void executeRef.current(transcript);
         },
@@ -454,7 +456,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
     };
   }, [onVoiceStatusChange]);
 
-  const startListening = async () => {
+  const startListening = async (playActivationSound = true) => {
     if (
       commandInFlightRef.current ||
       processingRef.current ||
@@ -468,6 +470,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
     try {
       if (isAndroidVoiceBridgeAvailable()) {
         await nativeEventsReadyRef.current;
+        stopMimiSpeechAndSound();
         setMicNote(null);
         const listenLang =
           state.userPrefs.spokenLanguage.toLowerCase() === 'auto'
@@ -480,6 +483,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
             setListeningState(false);
             return;
           }
+          if (playActivationSound) soundEngine.playMicActivate();
           updateNotifSettings({ microphoneEnabled: true });
           setListeningState(true);
           return;
@@ -541,10 +545,12 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
           setListeningState(false);
         }
       };
+      stopMimiSpeechAndSound();
       recRef.current = rec;
       setListeningState(true);
       setMicNote(null);
       rec.start();
+      if (playActivationSound) soundEngine.playMicActivate();
       updateNotifSettings({ microphoneEnabled: true });
     } catch (error) {
       voiceConversationActiveRef.current = false;
@@ -609,22 +615,45 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
       ? null
       : getLanguageVoiceNotice(effectiveStyleCode, getLanguageForLocale(effectiveStyleCode).name);
 
+  const triggerAssistantPrompt = async (
+    promptText: string,
+    clarification: AssistantPendingClarification
+  ) => {
+    if (processingRef.current || speakingRef.current) return;
+    setPendingConfirmation(null);
+    setPendingClarification(clarification);
+    setBubble(`"${promptText}"`);
+    setMimiExpression('idle', false);
+    setSpeakingState(true);
+    try {
+      const speakLang =
+        state.userPrefs.spokenLanguage.toLowerCase() === 'auto'
+          ? detectedLangRef.current ?? 'en-US'
+          : state.userPrefs.spokenLanguage;
+      await speakAsMimi(promptText, 'idle', speakLang);
+    } finally {
+      setSpeakingState(false);
+    }
+  };
+
+  const micPhaseLabel = listening ? 'Listening' : processing ? 'Processing' : isSpeaking ? 'Speaking' : 'Idle';
+
   return (
     <div className="mimo-scroll" style={{ alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
       <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>{t.mimiVoice}</h1>
         <span className="mimo-pill-badge" style={{ margin: 0, textTransform: 'capitalize' }}>
           <span className="mimo-dot" />
-          {state.voicePrefs.voiceStyle.replace('_', ' ')} · {activeStyleLabel}
+          {state.voicePrefs.personality} · {activeStyleLabel} · {micPhaseLabel}
         </span>
       </div>
 
       <MimiCharacter
-        className={`mimo-voice-character ${listening ? 'listening' : ''} ${speaking ? 'speaking' : ''}`}
-        expression={listening ? 'excited' : speaking ? 'talking' : mimiExpression}
+        className={`mimo-voice-character ${listening ? 'listening' : ''} ${isSpeaking ? 'speaking' : ''}`}
+        expression={listening ? 'excited' : isSpeaking ? 'talking' : mimiExpression}
         size={186}
       />
-      {speaking && (
+      {isSpeaking && (
         <div className="mimo-eq-bars mimo-voice-waveform" role="img" aria-label="Mimi is speaking">
           {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
         </div>
@@ -634,12 +663,12 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
         <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--mimo-primary)', lineHeight: 1.35 }}>{bubble}</div>
         <p className="mimo-subtitle" style={{ marginTop: 6 }}>
           {listening
-            ? 'Listening... speak now'
+            ? 'Listening — speak now'
             : processing
-              ? 'Thinking...'
-              : speaking
+              ? 'Processing — thinking...'
+              : isSpeaking
                 ? 'Speaking...'
-                : t.tapToSpeak}
+                : `Idle — ${t.tapToSpeak}`}
         </p>
         {history.length > 0 && (
           <div style={{ marginTop: 10, maxHeight: 84, overflowY: 'auto', textAlign: 'left', fontSize: 12, color: 'var(--mimo-muted)', borderTop: '1px solid #f0ecfb', paddingTop: 8 }}>
@@ -692,12 +721,53 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
                 deleteAlarm(pendingDeleteAlarmId);
                 setPendingDeleteAlarmId(null);
                 setBubble('"Alarm deleted."');
-                setMimiExpression('happy', true);
+                setMimiExpression('happy', false);
               }}
             >
               Confirm
             </button>
           </div>
+        </div>
+      )}
+
+      {pendingClarification?.action === 'choose_voice' && (
+        <div className="mimo-card-sm" style={{ width: '100%', display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+          {(['Friendly', 'Calm', 'Caring / Soft', 'Strict', 'Motivational'] as const).map((voiceOption) => (
+            <button
+              key={voiceOption}
+              type="button"
+              className="mimo-chip"
+              onClick={() => void executeCommand(voiceOption)}
+            >
+              {voiceOption}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {pendingClarification?.action === 'choose_language' && (
+        <div className="mimo-card-sm" style={{ width: '100%', display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+          {(['Auto-detect'] as const).map((langOpt) => (
+            <button
+              key={langOpt}
+              type="button"
+              className="mimo-chip"
+              onClick={() => void executeCommand(langOpt)}
+            >
+              {langOpt}
+            </button>
+          ))}
+          {SUPPORTED_LANGUAGES.map((language) => (
+            <button
+              key={language.code}
+              type="button"
+              className="mimo-chip"
+              onClick={() => void executeCommand(language.name)}
+            >
+              {language.name}
+              {language.nativeName !== language.name ? ` · ${language.nativeName}` : ''}
+            </button>
+          ))}
         </div>
       )}
 
@@ -707,7 +777,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
           className="mimo-chip"
           style={{ background: '#fff', boxShadow: '0 4px 12px rgba(40,20,100,0.06)' }}
           disabled={processing || speaking}
-          onClick={() => void executeCommand('Set an alarm for 6:30 AM')}
+          onClick={() => void triggerAssistantPrompt('What time should I set your alarm?', { action: 'set_alarm' })}
         >
           ⏰ Set an alarm
         </button>
@@ -725,9 +795,28 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
           className="mimo-chip"
           style={{ background: '#fff', boxShadow: '0 4px 12px rgba(40,20,100,0.06)' }}
           disabled={processing || speaking}
-          onClick={() => void executeCommand('Change your voice to soft')}
+          onClick={() =>
+            void triggerAssistantPrompt(
+              'Which voice style would you prefer: Friendly, Caring/Soft, Strict, or Motivational?',
+              { action: 'choose_voice' }
+            )
+          }
         >
           🎙 Change my voice
+        </button>
+        <button
+          type="button"
+          className="mimo-chip"
+          style={{ background: '#fff', boxShadow: '0 4px 12px rgba(40,20,100,0.06)' }}
+          disabled={processing || speaking}
+          onClick={() =>
+            void triggerAssistantPrompt(
+              `Which language would you like me to speak? Choose Auto-detect or one of: ${SUPPORTED_LANGUAGES.map((language) => language.name).join(', ')}.`,
+              { action: 'choose_language' }
+            )
+          }
+        >
+          🌐 Change language
         </button>
       </div>
 
@@ -774,7 +863,7 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
             )}
           </div>
         )}
-        {voiceNotice && state.userPrefs.spokenLanguage !== 'en-US' && (
+        {voiceNotice && (
           <div style={{ fontSize: 11, color: 'var(--mimo-muted)', textAlign: 'center' }}>{voiceNotice}</div>
         )}
       </div>

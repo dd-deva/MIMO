@@ -57,6 +57,8 @@ const MimoRouter: React.FC = () => {
     isOnline,
     authNotice,
     dismissAuthNotice,
+    voiceNotice,
+    dismissVoiceNotice,
     dueReminderBanner,
     toggleReminderComplete,
     postponeReminder,
@@ -197,6 +199,33 @@ const MimoRouter: React.FC = () => {
                 Dismiss
               </button>
             </div>
+          </div>
+        )}
+
+        {voiceNotice && (
+          <div
+            role="status"
+            style={{
+              background: '#fff7ed',
+              color: '#9a3412',
+              fontSize: 12,
+              fontWeight: 600,
+              padding: '8px 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span>{voiceNotice}</span>
+            <button
+              type="button"
+              className="mimo-chip"
+              style={{ padding: '4px 8px', fontSize: 11, flexShrink: 0 }}
+              onClick={dismissVoiceNotice}
+            >
+              Dismiss
+            </button>
           </div>
         )}
 

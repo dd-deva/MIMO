@@ -275,6 +275,7 @@ body,
   border: 1px solid var(--mimo-border);
   border-radius: var(--mimo-radius-pill);
   padding: 12px 16px;
+  overflow: hidden;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -285,13 +286,45 @@ body,
 
 .mimo-input-wrap input,
 .mimo-input-wrap select {
+  appearance: none;
+  -webkit-appearance: none;
   border: none;
+  border-radius: 0;
   background: transparent;
+  background-color: transparent !important;
+  box-shadow: none !important;
   outline: none;
   width: 100%;
+  min-width: 0;
   font-family: inherit;
   font-size: 15px;
   color: var(--mimo-text);
+  caret-color: var(--mimo-primary);
+}
+
+.mimo-input-wrap input::placeholder {
+  color: var(--mimo-muted);
+  opacity: 0.78;
+}
+
+.mimo-input-wrap input:focus,
+.mimo-input-wrap input:focus-visible,
+.mimo-input-wrap select:focus,
+.mimo-input-wrap select:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+.mimo-input-wrap input:-webkit-autofill,
+.mimo-input-wrap input:-webkit-autofill:hover,
+.mimo-input-wrap input:-webkit-autofill:focus,
+.mimo-input-wrap input:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--mimo-text) !important;
+  caret-color: var(--mimo-primary) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--mimo-field) inset !important;
+  box-shadow: 0 0 0 1000px var(--mimo-field) inset !important;
+  transition: background-color 99999s ease-in-out 0s;
 }
 
 .mimo-toggle {

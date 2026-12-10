@@ -24,7 +24,14 @@ import {
   AlarmClock,
 } from 'lucide-react';
 import { MimiCharacter } from '../components/MimiCharacter';
-import { buildWakeFollowupMessage, detectSpokenLanguage, getLocalizedGreeting, getUIStrings } from '../i18n/languages';
+import { AlarmTimeDatePicker } from '../components/AlarmTimeDatePicker';
+import {
+  buildWakeFollowupMessage,
+  detectSpokenLanguage,
+  getLocalizedGreeting,
+  getUIStrings,
+  normalizeProfileName,
+} from '../i18n/languages';
 import {
   isAndroidVoiceBridgeAvailable,
   startNativeVoiceRecognition,
@@ -736,8 +743,9 @@ export const AlarmFormScreen: React.FC = () => {
   const [hour12, setHour12] = useState(initH % 12 === 0 ? 12 : initH % 12);
   const [minute, setMinute] = useState(existing ? existing.minute : 30);
   const [period, setPeriod] = useState<'AM' | 'PM'>(initH >= 12 ? 'PM' : 'AM');
+  const [alarmDate, setAlarmDate] = useState(existing?.alarmDate ?? formatLocalYmd(new Date()));
   const [repeatDays, setRepeatDays] = useState<number[]>(existing?.repeatDays ?? [1, 2, 3, 4, 5]);
-  const [label, setLabel] = useState(existing?.label ?? 'Morning Routine');
+  const alarmLabel = existing?.label ?? 'Morning Routine';
   const [voiceStyle, setVoiceStyle] = useState<VoiceStyle>(existing?.voiceStyle ?? state.voicePrefs.voiceStyle);
 
   const dayLabels = [
@@ -755,7 +763,8 @@ export const AlarmFormScreen: React.FC = () => {
     id: existing?.id ?? 'preview',
     hour: h24Preview,
     minute,
-    label,
+    alarmDate,
+    label: alarmLabel,
     repeatDays,
     enabled: true,
     voiceStyle,
@@ -771,7 +780,8 @@ export const AlarmFormScreen: React.FC = () => {
       {
         hour: h24,
         minute,
-        label: label.trim() || 'Morning Routine',
+        alarmDate,
+        label: alarmLabel,
         repeatDays,
         enabled: existing ? existing.enabled : true,
         voiceStyle,
@@ -799,68 +809,16 @@ export const AlarmFormScreen: React.FC = () => {
         </div>
       </div>
 
-      <div className="mimo-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: 18 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <input
-            type="number"
-            min={1}
-            max={12}
-            value={hour12}
-            onChange={(e) => setHour12(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
-            style={{
-              width: 74,
-              height: 62,
-              borderRadius: 16,
-              border: 'none',
-              background: '#f3f0ff',
-              textAlign: 'center',
-              fontSize: 30,
-              fontWeight: 800,
-              fontFamily: 'inherit',
-            }}
-          />
-          <span style={{ fontSize: 28, fontWeight: 800 }}>:</span>
-          <input
-            type="number"
-            min={0}
-            max={59}
-            value={String(minute).padStart(2, '0')}
-            onChange={(e) => setMinute(Math.max(0, Math.min(59, Number(e.target.value) || 0)))}
-            style={{
-              width: 74,
-              height: 62,
-              borderRadius: 16,
-              border: 'none',
-              background: '#f3f0ff',
-              textAlign: 'center',
-              fontSize: 30,
-              fontWeight: 800,
-              fontFamily: 'inherit',
-            }}
-          />
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, background: '#f3f0ff', padding: 4, borderRadius: 12 }}>
-          {(['AM', 'PM'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setPeriod(p)}
-              style={{
-                border: 'none',
-                borderRadius: 8,
-                padding: '6px 14px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                background: period === p ? 'var(--mimo-primary)' : 'transparent',
-                color: period === p ? '#fff' : 'var(--mimo-muted)',
-              }}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-      </div>
+      <AlarmTimeDatePicker
+        hour12={hour12}
+        minute={minute}
+        period={period}
+        alarmDate={alarmDate}
+        onHourChange={setHour12}
+        onMinuteChange={setMinute}
+        onPeriodChange={setPeriod}
+        onAlarmDateChange={setAlarmDate}
+      />
 
       <div className="mimo-card-sm">
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Repeat days</div>
@@ -883,8 +841,8 @@ export const AlarmFormScreen: React.FC = () => {
                   border: 'none',
                   fontWeight: 700,
                   cursor: 'pointer',
-                  background: on ? 'var(--mimo-primary)' : '#eeeaff',
-                  color: on ? '#fff' : 'var(--mimo-text)',
+                  background: on ? 'var(--mimo-primary)' : 'var(--mimo-primary-soft)',
+                  color: on ? 'var(--mimo-on-primary)' : 'var(--mimo-text)',
                 }}
               >
                 {item.t}
@@ -893,18 +851,6 @@ export const AlarmFormScreen: React.FC = () => {
           })}
         </div>
       </div>
-
-      <label style={{ fontSize: 14, fontWeight: 600 }}>
-        Alarm label (optional)
-        <div className="mimo-card-sm" style={{ marginTop: 6 }}>
-          <input
-            type="text"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            style={{ border: 'none', outline: 'none', width: '100%', fontFamily: 'inherit', fontSize: 15 }}
-          />
-        </div>
-      </label>
 
       <div className="mimo-card-sm">
         <div style={{ fontSize: 12.5, color: 'var(--mimo-muted)', marginBottom: 6 }}>Mimi's voice</div>
@@ -935,8 +881,7 @@ export const AlarmFormScreen: React.FC = () => {
   );
 };
 
-const WAKE_NO_RESPONSE_DELAY_MS = 5000;
-const MAX_WAKE_FOLLOWUPS = 2;
+const WAKE_NO_RESPONSE_DELAY_MS = 30_000;
 
 export const AlarmRingingScreen: React.FC = () => {
   const {
@@ -957,6 +902,7 @@ export const AlarmRingingScreen: React.FC = () => {
   const [listeningWake, setListeningWake] = useState(false);
   const [awaitingFiveMinConfirm, setAwaitingFiveMinConfirm] = useState(false);
   const [followUpCount, setFollowUpCount] = useState(0);
+  const [hasWakeResponse, setHasWakeResponse] = useState(false);
   const [wakeText, setWakeText] = useState('');
   const [detectedWakeLang, setDetectedWakeLang] = useState<string | null>(null);
 
@@ -969,6 +915,7 @@ export const AlarmRingingScreen: React.FC = () => {
   const alarm = state.alarms.find((a) => a.id === activeAlarm?.alarmId) ?? state.alarms[0];
   const tp = alarm ? formatTime12h(alarm.hour, alarm.minute) : { time: '6:30', period: 'AM' };
   const t = getUIStrings(state.userPrefs.uiLanguage);
+  const wakeName = normalizeProfileName(state.profile.name);
   const snoozeAllowed = activeAlarm ? canSnooze(activeAlarm.snoozeCount) && !activeAlarm.isLimitReached : true;
 
   const stopWakeListening = useCallback(() => {
@@ -1062,6 +1009,7 @@ export const AlarmRingingScreen: React.FC = () => {
       const text = raw.trim();
       if (!text) return;
 
+      setHasWakeResponse(true);
       clearFollowUpTimer();
       stopWakeListening();
 
@@ -1101,9 +1049,9 @@ export const AlarmRingingScreen: React.FC = () => {
         return;
       }
 
-      // 3. User says they are tired -> caring question offering 5-minute snooze
+      // 3. User says they are tired / need more time / don't want to wake up -> caring question offering 5-minute snooze
       if (
-        /\b(tired|sleepy|exhausted|fatigue|need sleep|more sleep|bad sleep|drowsy)\b|தூக்கம்|சோர்வு|சோர்வா|थकान|नींद|थका/i.test(
+        /\b(tired|sleepy|exhausted|fatigue|need sleep|more sleep|bad sleep|drowsy|more time|not ready|don['’]?t want to wake|dont want to wake|still sleeping)\b|தூக்கம்|சோர்வு|சோர்வா|थकान|नींद|थका/i.test(
           text
         )
       ) {
@@ -1113,10 +1061,11 @@ export const AlarmRingingScreen: React.FC = () => {
           langCode: activeLang,
           name: state.profile.name,
           kind: 'tired_offer',
+          personality: state.voicePrefs.personality,
         });
         setWakeBubble(offer);
         setMimiExpression('caring', false);
-        await speakAsMimi(offer, 'caring', activeLang);
+        await speakAsMimi(offer, 'caring', activeLang, true);
         return;
       }
 
@@ -1125,19 +1074,20 @@ export const AlarmRingingScreen: React.FC = () => {
       setAwaitingFiveMinConfirm(false);
       const reply =
         baseLang === 'ta'
-          ? `நல்லது ${state.profile.name}! மெதுவா எழுந்திருங்க. தயாரானதும் I'm awake அப்படின்னு சொல்லுங்க.`
+          ? `நல்லது${wakeName ? ` ${wakeName}` : ''}! மெதுவா எழுந்திருங்க. தயாரானதும் I'm awake அப்படின்னு சொல்லுங்க.`
           : baseLang === 'hi'
-            ? `बहुत अच्छा ${state.profile.name}! आराम से उठें, और तैयार हों तो I'm awake बोलें।`
-            : `I hear you, ${state.profile.name}! Take a calm moment, and let me know if you're tired or say I'm awake when you're ready.`;
+            ? `बहुत अच्छा${wakeName ? ` ${wakeName}` : ''}! आराम से उठें, और तैयार हों तो I'm awake बोलें।`
+            : `I hear you${wakeName ? `, ${wakeName}` : ''}! Take a calm moment, and let me know if you're tired or say I'm awake when you're ready.`;
       setWakeBubble(reply);
       setMimiExpression('happy', false);
-      await speakAsMimi(reply, 'happy', activeLang);
+      await speakAsMimi(reply, 'happy', activeLang, true);
     },
     [
       clearFollowUpTimer,
       stopWakeListening,
       state.userPrefs.spokenLanguage,
       state.profile.name,
+      wakeName,
       detectedWakeLang,
       stopMimiSpeechAndSound,
       dismissActiveAlarm,
@@ -1171,20 +1121,21 @@ export const AlarmRingingScreen: React.FC = () => {
     };
   }, []);
 
-  // Wait 5 seconds after Mimi finishes speaking before gently prompting again (up to MAX_WAKE_FOLLOWUPS)
+  // Wait 35 seconds after Mimi finishes speaking before gently prompting again with varied follow-ups
   useEffect(() => {
     if (isSpeaking) {
       clearFollowUpTimer();
       return;
     }
     if (speechCompletedCount <= mountSpeechCountRef.current) return;
-    if (!snoozeAllowed || followUpCount >= MAX_WAKE_FOLLOWUPS) return;
+    if (!snoozeAllowed || hasWakeResponse) return;
 
     if (state.notifSettings.microphoneEnabled) {
       void startWakeListening();
     }
 
     followUpTimerRef.current = window.setTimeout(() => {
+      if (isSpeaking) return;
       const nextAttempt = followUpCount + 1;
       setFollowUpCount(nextAttempt);
       stopWakeListening();
@@ -1193,13 +1144,24 @@ export const AlarmRingingScreen: React.FC = () => {
         state.userPrefs.spokenLanguage.toLowerCase() === 'auto'
           ? detectedWakeLang ?? 'en-US'
           : state.userPrefs.spokenLanguage;
+      const followUpStep = ((nextAttempt - 1) % 4) + 1;
+      const kind =
+        followUpStep === 1
+          ? 'no_response_1'
+          : followUpStep === 2
+            ? 'no_response_2'
+            : followUpStep === 3
+              ? 'no_response_3'
+              : 'no_response_4';
       const followMsg = buildWakeFollowupMessage({
         langCode: activeLang,
         name: state.profile.name,
-        kind: nextAttempt === 1 ? 'no_response_1' : 'no_response_2',
+        kind,
+        personality: state.voicePrefs.personality,
       });
       setWakeBubble(followMsg);
-      void speakAsMimi(followMsg, 'caring', activeLang);
+      const nextExpr = state.voicePrefs.personality === 'strict' ? 'strict' : 'caring';
+      void speakAsMimi(followMsg, nextExpr, activeLang, true);
     }, WAKE_NO_RESPONSE_DELAY_MS);
 
     return () => {
@@ -1210,8 +1172,10 @@ export const AlarmRingingScreen: React.FC = () => {
     speechCompletedCount,
     snoozeAllowed,
     followUpCount,
+    hasWakeResponse,
     state.notifSettings.microphoneEnabled,
     state.userPrefs.spokenLanguage,
+    state.voicePrefs.personality,
     state.profile.name,
     detectedWakeLang,
     clearFollowUpTimer,
@@ -1243,7 +1207,7 @@ export const AlarmRingingScreen: React.FC = () => {
           {tp.time} {tp.period}
         </div>
         <div style={{ color: 'var(--mimo-primary)', fontWeight: 600, fontSize: 16 }}>
-          {getLocalizedGreeting(state.userPrefs.uiLanguage, state.profile.name)}!
+          {activeAlarm?.sessionGreeting ?? `${getLocalizedGreeting(state.userPrefs.uiLanguage, state.profile.name, activeAlarm?.greetingHour)}!`}
         </div>
         {activeAlarm && activeAlarm.snoozeCount > 0 && (
           <div

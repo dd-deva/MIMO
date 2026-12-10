@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import {
   buildPersonalizedWakeMessage,
   buildReminderAnnouncement,
+  getLocalizedGreeting,
 } from '../i18n/languages';
 import { getDeviceVoices } from '../services/voiceEngine';
 import { subscribeAndroidAuthDeepLink } from '../services/voiceBridge';
@@ -15,7 +16,6 @@ import {
   getPendingNativeReminderActions,
   performSnooze,
   requestAndroidAlarmPermissions,
-  stopNativeAlarmAudio,
   subscribeNativeAlarmTriggered,
   subscribeNativeReminderActions,
   syncAlarmWithDeviceScheduler,
@@ -150,19 +150,6 @@ function defaultState(): PersistedState {
         createdAt: now,
         updatedAt: now,
       },
-      {
-        id: '10000000-0000-4000-8000-000000000002',
-        hour: 8,
-        minute: 0,
-        label: 'Weekend Stretch',
-        repeatDays: [6, 7],
-        enabled: false,
-        voiceStyle: 'soft_calm',
-        skipNextDate: null,
-        snoozeCount: 0,
-        createdAt: now,
-        updatedAt: now,
-      },
     ],
     reminders: [
       {
@@ -275,7 +262,7 @@ export function mergeHydratedWorkspace(
       id: user.id,
       email: user.email ?? prev.profile.email,
     },
-    userPrefs: { ...(ws?.userPrefs ?? prev.userPrefs)},
+    userPrefs: { ...(ws?.userPrefs ?? prev.userPrefs), uiLanguage: 'en' },
     voicePrefs: ws?.voicePrefs ?? prev.voicePrefs,
     notifSettings: ws?.notifSettings ?? prev.notifSettings,
     alarms: mergeRecords(prev.alarms, ws?.alarms, DEFAULT_ALARM_IDS),
@@ -296,12 +283,14 @@ interface MimoContextValue {
   syncStatus: 'idle' | 'syncing' | 'synced' | 'offline' | 'session_expired' | 'error';
   authNotice: string | null;
   dismissAuthNotice: () => void;
+  voiceNotice: string | null;
+  dismissVoiceNotice: () => void;
   state: PersistedState;
   mimiExpression: MimiExpression;
   setMimiExpression: (e: MimiExpression, playSfx?: boolean) => void;
   isSpeaking: boolean;
   speechCompletedCount: number;
-  speakAsMimi: (text: string, afterExpr?: MimiExpression, langOverride?: string) => Promise<void>;
+  speakAsMimi: (text: string, afterExpr?: MimiExpression, langOverride?: string, alarmAudio?: boolean) => Promise<void>;
   stopMimiSpeechAndSound: () => void;
   weather: WeatherState;
   refreshWeather: (enabledOverride?: boolean) => Promise<void>;
@@ -318,7 +307,7 @@ interface MimoContextValue {
   loginWithGoogle: () => Promise<{ error?: string }>;
   logout: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<{ error?: string; sent?: boolean }>;
-  updateAccountPassword: (newPassword: string) => Promise<{ error?: string }>;
+  updateAccountPassword: (newPassword: string, options?: { signOutAfter?: boolean }) => Promise<{ error?: string }>;
   // Updates
   updateProfile: (patch: Partial<UserProfile>) => void;
   updateUserPrefs: (patch: Partial<UserPreferences>) => void;
@@ -368,6 +357,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'offline' | 'session_expired' | 'error'>('idle');
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [mimiExpression, setMimiExpressionState] = useState<MimiExpression>('happy');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechCompletedCount, setSpeechCompletedCount] = useState(0);
@@ -579,32 +569,82 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const hashParams = new URLSearchParams(parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash);
         const type = searchParams.get('type') ?? hashParams.get('type');
         const code = searchParams.get('code');
+        const tokenHash = searchParams.get('token_hash') ?? hashParams.get('token_hash');
         const accessToken = hashParams.get('access_token');
         const refreshToken = hashParams.get('refresh_token');
+        const authError = searchParams.get('error_description') ?? hashParams.get('error_description') ?? searchParams.get('error') ?? hashParams.get('error');
+
+        if (authError) {
+          setAuthNotice(authError.replace(/\+/g, ' '));
+          setRoute(type === 'recovery' ? 'forgot_password' : 'login');
+          return;
+        }
+
+        let hasSession = false;
 
         if (code) {
-          const { data } = await supabase.auth.exchangeCodeForSession(code);
-          if (data.session?.user) {
+          const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error) {
+            setAuthNotice(error.message);
+            setRoute(type === 'recovery' ? 'forgot_password' : 'login');
+            return;
+          }
+          hasSession = Boolean(data.session);
+          if (data.session?.user && type !== 'recovery') {
             await hydrateFromRemoteUser(data.session.user);
           }
+        } else if (type === 'recovery' && tokenHash) {
+          const { data, error } = await supabase.auth.verifyOtp({
+            token_hash: tokenHash,
+            type: 'recovery',
+          });
+          if (error) {
+            setAuthNotice(error.message);
+            setRoute('forgot_password');
+            return;
+          }
+          hasSession = Boolean(data.session);
         } else if (accessToken && refreshToken) {
-          const { data } = await supabase.auth.setSession({
+          const { data, error } = await supabase.auth.setSession({
             access_token: accessToken,
             refresh_token: refreshToken,
           });
-          if (data.session?.user) {
+          if (error) {
+            setAuthNotice(error.message);
+            setRoute(type === 'recovery' ? 'forgot_password' : 'login');
+            return;
+          }
+          hasSession = Boolean(data.session);
+          if (data.session?.user && type !== 'recovery') {
             await hydrateFromRemoteUser(data.session.user);
           }
         }
 
         if (type === 'recovery') {
+          if (!hasSession) {
+            pendingRecoveryRef.current = false;
+            setAuthNotice('This password reset link is invalid or expired. Request a new reset link and try again.');
+            setRoute('forgot_password');
+            return;
+          }
           pendingRecoveryRef.current = true;
           setRoute('reset_password');
-        } else if (code || accessToken) {
+        } else if (hasSession) {
+          setAuthNotice(null);
           setRoute('home');
         }
-      } catch {
-        // Ignore malformed deep-link URLs
+
+        if (
+          !Capacitor.isNativePlatform() &&
+          typeof window !== 'undefined' &&
+          (code || accessToken || tokenHash || type === 'recovery')
+        ) {
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      } catch (error) {
+        pendingRecoveryRef.current = false;
+        setAuthNotice(error instanceof Error ? error.message : 'Could not complete authentication. Please try again.');
+        setRoute('login');
       }
     },
     [hydrateFromRemoteUser]
@@ -738,6 +778,8 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         spokenLanguage: s.userPrefs.spokenLanguage,
         speechRate: speechParams.rate,
         speechPitch: speechParams.pitch,
+        speechVolume: speechParams.volume,
+        soundEnabled: s.notifSettings.soundEnabled,
         wakeMessage: buildPersonalizedWakeMessage({
           langCode: s.userPrefs.spokenLanguage,
           name: s.profile.name,
@@ -762,6 +804,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     state.profile.name,
     state.reminders,
     state.notifSettings.volume,
+    state.notifSettings.soundEnabled,
     buildNativeMeta,
   ]);
 
@@ -782,27 +825,38 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ]);
 
   const speakAsMimi = useCallback(
-    async (text: string, afterExpr: MimiExpression = 'idle', langOverride?: string) => {
-      setMimiExpressionState('talking');
-      setIsSpeaking(true);
-      await speakText({
+    async (text: string, afterExpr: MimiExpression = 'idle', langOverride?: string, alarmAudio = false) => {
+      stopSpeaking();
+      const volumePercent = state.notifSettings.soundEnabled ? state.notifSettings.volume : 0;
+      let capturedError: string | null = null;
+      const safeAfterExpr: MimiExpression = afterExpr === 'talking' ? 'idle' : afterExpr;
+      const result = await speakText({
         text,
         bcp47Lang: langOverride ?? state.userPrefs.spokenLanguage,
         personality: state.voicePrefs.personality,
         tone: state.voicePrefs.voiceTone,
         energy: state.voicePrefs.energy,
-        volumePercent: state.notifSettings.soundEnabled ? state.notifSettings.volume : 0,
+        volumePercent,
         preferredVoiceName: state.voicePrefs.voiceName,
+        alarmAudio,
         onStart: () => {
+          setVoiceNotice(null);
           setMimiExpressionState('talking');
           setIsSpeaking(true);
         },
         onEnd: () => {
           setIsSpeaking(false);
-          setMimiExpressionState(afterExpr);
+          setMimiExpressionState(safeAfterExpr);
           setSpeechCompletedCount((c) => c + 1);
         },
+        onError: (message) => {
+          capturedError = message;
+          setVoiceNotice(message);
+        },
       });
+      if (result === 'unavailable' && !capturedError && volumePercent > 0) {
+        setVoiceNotice('Mimi voice is currently unavailable. Please check your connection or sign-in status.');
+      }
     },
     [
       state.userPrefs.spokenLanguage,
@@ -838,12 +892,15 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Trigger Alarm Ringing
   const triggerAlarmRing = useCallback(
     (alarmId: string, overrideSnoozeLimit = false) => {
+      if (activeAlarm?.alarmId === alarmId && route === 'alarm_ringing') return;
       const alarm = state.alarms.find((a) => a.id === alarmId) ?? state.alarms[0];
       if (!alarm) return;
 
       const today = todayIso();
       const nextRem = state.reminders.find((r) => !r.completed && r.dueDate === today);
       const isLimit = overrideSnoozeLimit || alarm.snoozeCount >= 3;
+      const greetingHour = new Date().getHours();
+      const sessionGreeting = `${getLocalizedGreeting(state.userPrefs.uiLanguage, state.profile.name, greetingHour)}!`;
 
       const msg = buildPersonalizedWakeMessage({
         langCode: state.userPrefs.spokenLanguage,
@@ -852,6 +909,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nextReminderTitle: nextRem?.title,
         alarmLabel: alarm.label,
         snoozeLimitReached: isLimit,
+        hour: greetingHour,
       });
 
       setActiveAlarm({
@@ -861,24 +919,34 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         snoozeEndAt: null,
         isLimitReached: isLimit,
         spokenMessage: msg,
+        greetingHour,
+        sessionGreeting,
       });
 
       setRoute('alarm_ringing');
-      void stopNativeAlarmAudio();
-      soundEngine.stopSleepSoundscape();
+      stopMimiSpeechAndSound();
       setSleepTimerRunning(false);
       setMimiExpressionState(isLimit ? 'strict' : 'waking_up');
-      soundEngine.startWakeChimeLoop(isLimit);
 
       if (alarmSpeechTimerRef.current !== null) {
         window.clearTimeout(alarmSpeechTimerRef.current);
       }
       alarmSpeechTimerRef.current = window.setTimeout(() => {
         alarmSpeechTimerRef.current = null;
-        void speakAsMimi(msg, isLimit ? 'strict' : 'waking_up');
+        void speakAsMimi(msg, isLimit ? 'strict' : 'waking_up', undefined, true);
       }, 650);
     },
-    [state.alarms, state.reminders, state.userPrefs, state.profile.name, state.voicePrefs.personality, speakAsMimi]
+    [
+      activeAlarm,
+      route,
+      state.alarms,
+      state.reminders,
+      state.userPrefs,
+      state.profile.name,
+      state.voicePrefs.personality,
+      speakAsMimi,
+      stopMimiSpeechAndSound,
+    ]
   );
 
   const snoozeActiveAlarm = useCallback(
@@ -898,7 +966,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         setMimiExpressionState('strict');
         soundEngine.playExpressionSfx('strict');
-        void speakAsMimi(strictMsg, 'strict');
+        void speakAsMimi(strictMsg, 'strict', undefined, true);
         return { allowed: false, message: 'Maximum 3 snoozes reached!' };
       }
 
@@ -938,7 +1006,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void syncSnoozeWithDeviceScheduler(activeAlarm.alarmId, result.nextCount, mins, result.snoozeEndAt);
       }
       setRoute('snooze_active');
-      void speakAsMimi(snoozeMsg, result.nextCount >= 3 ? 'strict' : 'sleepy');
+      void speakAsMimi(snoozeMsg, result.nextCount >= 3 ? 'strict' : 'sleepy', undefined, true);
       return { allowed: true };
     },
     [activeAlarm, state.userPrefs.defaultSnoozeMinutes, state.userPrefs.spokenLanguage, state.profile.name, speakAsMimi, stopMimiSpeechAndSound]
@@ -1192,14 +1260,24 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { error: 'Google sign-in is unavailable because Supabase is not configured for this app.' };
     }
     try {
-      const redirectTo = Capacitor.isNativePlatform()
+      const isNative = Capacitor.isNativePlatform();
+      const redirectTo = isNative
         ? 'com.mimo.companion://auth-callback'
         : window.location.origin;
-      const { error } = await supabase.auth.signInWithOAuth({
+      const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo },
+        options: {
+          redirectTo,
+          skipBrowserRedirect: isNative,
+        },
       });
       if (error) return { error: error.message };
+      if (isNative && data?.url) {
+        const opened = window.open(data.url, '_system') ?? window.open(data.url, '_blank');
+        if (!opened) {
+          window.location.assign(data.url);
+        }
+      }
       return {};
     } catch (err) {
       return { error: err instanceof Error ? err.message : 'Google sign-in failed.' };
@@ -1245,7 +1323,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { error: 'Password reset requires a configured Supabase project.' };
   }, []);
 
-  const updateAccountPassword = useCallback(async (newPassword: string) => {
+  const updateAccountPassword = useCallback(async (newPassword: string, options?: { signOutAfter?: boolean }) => {
     if (newPassword.length < 6) {
       return { error: 'Password must be at least 6 characters.' };
     }
@@ -1253,6 +1331,12 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const { error } = await supabase.auth.updateUser({ password: newPassword });
         if (error) return { error: error.message };
+        pendingRecoveryRef.current = false;
+        if (options?.signOutAfter) {
+          manualLogoutRef.current = true;
+          await supabase.auth.signOut().catch(() => undefined);
+          setState((prev) => ({ ...prev, isAuthenticated: false }));
+        }
         return {};
       } catch (err) {
         return { error: err instanceof Error ? err.message : 'Unable to update password.' };
@@ -1675,6 +1759,8 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       syncStatus,
       authNotice,
       dismissAuthNotice: () => setAuthNotice(null),
+      voiceNotice,
+      dismissVoiceNotice: () => setVoiceNotice(null),
       state,
       mimiExpression,
       setMimiExpression,
@@ -1731,6 +1817,7 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isOnline,
       syncStatus,
       authNotice,
+      voiceNotice,
       state,
       mimiExpression,
       setMimiExpression,

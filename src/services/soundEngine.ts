@@ -102,6 +102,11 @@ class SoundEngine {
     }
   }
 
+  public playMicActivate() {
+    if (!this.soundEnabled) return;
+    this.playTone(740, 0.01, 0.08, 'sine', 0.06);
+  }
+
   public playNotificationChime() {
     [587.33, 880].forEach((f, i) => this.playTone(f, 0.02 + i * 0.11, 0.28, 'sine', 0.12));
   }

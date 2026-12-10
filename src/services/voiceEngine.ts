@@ -19,21 +19,48 @@ export interface NeuralTtsRequest {
   volumePercent: number;
 }
 
+export interface NeuralTtsCallbacks {
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: (message: string) => void;
+}
+
 export interface NeuralTtsProvider {
   name: string;
-  synthesizeAndPlay: (req: NeuralTtsRequest) => Promise<boolean>;
+  synthesizeAndPlay: (req: NeuralTtsRequest, callbacks?: NeuralTtsCallbacks) => Promise<boolean>;
 }
 
 let customNeuralTtsProvider: NeuralTtsProvider | null = null;
 let activeNeuralAudio: HTMLAudioElement | null = null;
+let activeBlobUrl: string | null = null;
+let activeAbortController: AbortController | null = null;
+let activeCancelCallback: (() => void) | null = null;
+let activeRequestId = 0;
 
 export function setNeuralTtsProvider(provider: NeuralTtsProvider | null): void {
   customNeuralTtsProvider = provider;
 }
 
 export function stopNeuralAudio(): void {
+  activeRequestId += 1;
+  if (activeAbortController) {
+    try {
+      activeAbortController.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    activeAbortController = null;
+  }
+  const cancelCb = activeCancelCallback;
+  activeCancelCallback = null;
+  if (cancelCb) {
+    cancelCb();
+  }
   if (activeNeuralAudio) {
     try {
+      activeNeuralAudio.onplaying = null;
+      activeNeuralAudio.onended = null;
+      activeNeuralAudio.onerror = null;
       activeNeuralAudio.pause();
       activeNeuralAudio.src = '';
     } catch {
@@ -41,44 +68,223 @@ export function stopNeuralAudio(): void {
     }
     activeNeuralAudio = null;
   }
+  if (activeBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(activeBlobUrl);
+    } catch {
+      // Ignore URL cleanup errors
+    }
+    activeBlobUrl = null;
+  }
 }
 
-async function trySpeakViaNeuralTts(req: NeuralTtsRequest): Promise<boolean> {
+async function trySpeakViaNeuralTts(
+  req: NeuralTtsRequest,
+  requestId: number,
+  callbacks: NeuralTtsCallbacks
+): Promise<'spoken' | 'unavailable'> {
+  if (req.volumePercent <= 0) {
+    callbacks.onEnd?.();
+    return 'unavailable';
+  }
+
   if (customNeuralTtsProvider) {
+    let settled = false;
+    let started = false;
+    const wrappedCallbacks: NeuralTtsCallbacks = {
+      onStart: () => {
+        if (requestId !== activeRequestId || settled || started) return;
+        started = true;
+        callbacks.onStart?.();
+      },
+      onEnd: () => {
+        if (settled) return;
+        settled = true;
+        activeCancelCallback = null;
+        callbacks.onEnd?.();
+      },
+      onError: (msg) => {
+        if (requestId !== activeRequestId) return;
+        callbacks.onError?.(msg);
+      },
+    };
+    activeCancelCallback = () => {
+      wrappedCallbacks.onEnd?.();
+    };
     try {
-      return await customNeuralTtsProvider.synthesizeAndPlay(req);
-    } catch {
-      return false;
+      const ok = await customNeuralTtsProvider.synthesizeAndPlay(req, wrappedCallbacks);
+      if (requestId !== activeRequestId) {
+        wrappedCallbacks.onEnd?.();
+        return 'unavailable';
+      }
+      if (!ok) {
+        wrappedCallbacks.onError?.('Neural TTS provider could not play audio.');
+        wrappedCallbacks.onEnd?.();
+        return 'unavailable';
+      }
+      if (!started) wrappedCallbacks.onStart?.();
+      if (!settled) wrappedCallbacks.onEnd?.();
+      return 'spoken';
+    } catch (err) {
+      wrappedCallbacks.onError?.(err instanceof Error ? err.message : 'Neural TTS failed.');
+      wrappedCallbacks.onEnd?.();
+      return 'unavailable';
     }
   }
-  const enabled =
-    typeof import.meta !== 'undefined' &&
-    Boolean((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_ENABLE_NEURAL_TTS === 'true');
-  if (!enabled || !isSupabaseConfigured || !supabase || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-    return false;
+
+  if (!isSupabaseConfigured || !supabase) {
+    callbacks.onError?.('Supabase is not configured for ElevenLabs TTS.');
+    callbacks.onEnd?.();
+    return 'unavailable';
   }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    callbacks.onError?.('Offline: ElevenLabs TTS requires an internet connection.');
+    callbacks.onEnd?.();
+    return 'unavailable';
+  }
+
   try {
-    const { data, error } = await supabase.functions.invoke('mimi-tts', { body: req });
-    if (error || !data || typeof Audio === 'undefined') return false;
-    const src =
-      typeof data.audioUrl === 'string'
-        ? data.audioUrl
-        : typeof data.audioBase64 === 'string'
-          ? `data:${data.mimeType ?? 'audio/mpeg'};base64,${data.audioBase64}`
-          : null;
-    if (!src) return false;
-    stopNeuralAudio();
-    const audio = new Audio(src);
-    audio.volume = Math.min(1, Math.max(0.15, req.volumePercent / 100));
-    activeNeuralAudio = audio;
-    await new Promise<void>((resolve, reject) => {
-      audio.onended = () => resolve();
-      audio.onerror = () => reject(new Error('Neural audio playback error'));
-      void audio.play().catch(reject);
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+    const supabaseUrl = env.VITE_SUPABASE_URL?.trim();
+    const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY?.trim();
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+
+    if (requestId !== activeRequestId) {
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+
+    if (!supabaseUrl || !supabaseAnonKey || !accessToken) {
+      callbacks.onError?.('Sign in to your MIMO account to use ElevenLabs voice.');
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+
+    const controller = new AbortController();
+    activeAbortController = controller;
+
+    const response = await fetch(`${supabaseUrl}/functions/v1/mimi-tts`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        apikey: supabaseAnonKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(req),
+      signal: controller.signal,
     });
-    return true;
-  } catch {
-    return false;
+
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+    }
+    if (requestId !== activeRequestId) {
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+
+    if (!response.ok) {
+      let detail = `ElevenLabs TTS failed (${response.status}).`;
+      try {
+        const errJson = (await response.json()) as { error?: string };
+        if (errJson?.error) detail = errJson.error;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      callbacks.onError?.(detail);
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+
+    const audioBlob = await response.blob();
+    if (requestId !== activeRequestId) {
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+    if (typeof Audio === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      callbacks.onError?.('Audio playback is unavailable in this environment.');
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+
+    const objectUrl = URL.createObjectURL(audioBlob);
+    activeBlobUrl = objectUrl;
+    const audio = new Audio(objectUrl);
+    audio.volume = Math.min(1, Math.max(0, req.volumePercent / 100));
+    activeNeuralAudio = audio;
+
+    return await new Promise<'spoken' | 'unavailable'>((resolve) => {
+      let finished = false;
+      let started = false;
+
+      const finish = (status: 'spoken' | 'unavailable') => {
+        if (finished) return;
+        finished = true;
+        if (activeCancelCallback === cancelPlayback) {
+          activeCancelCallback = null;
+        }
+        if (activeNeuralAudio === audio) {
+          audio.onplaying = null;
+          audio.onended = null;
+          audio.onerror = null;
+          audio.pause();
+          audio.src = '';
+          activeNeuralAudio = null;
+        }
+        if (activeBlobUrl === objectUrl) {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // Ignore cleanup errors
+          }
+          activeBlobUrl = null;
+        }
+        callbacks.onEnd?.();
+        resolve(status);
+      };
+
+      const cancelPlayback = () => {
+        finish('unavailable');
+      };
+
+      activeCancelCallback = cancelPlayback;
+
+      audio.onplaying = () => {
+        if (requestId !== activeRequestId || finished || started) return;
+        started = true;
+        callbacks.onStart?.();
+      };
+      audio.onended = () => {
+        if (requestId !== activeRequestId) {
+          finish('unavailable');
+          return;
+        }
+        finish('spoken');
+      };
+      audio.onerror = () => {
+        if (requestId === activeRequestId) {
+          callbacks.onError?.('Could not play ElevenLabs audio stream.');
+        }
+        finish('unavailable');
+      };
+
+      void audio.play().catch((err) => {
+        if (requestId === activeRequestId) {
+          callbacks.onError?.(err instanceof Error ? err.message : 'Audio playback was blocked.');
+        }
+        finish('unavailable');
+      });
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      callbacks.onEnd?.();
+      return 'unavailable';
+    }
+    if (requestId === activeRequestId) {
+      callbacks.onError?.(err instanceof Error ? err.message : 'Network error during ElevenLabs TTS.');
+    }
+    callbacks.onEnd?.();
+    return 'unavailable';
   }
 }
 
@@ -379,6 +585,9 @@ export function computeSpeechParams(
 }
 
 export function getLanguageVoiceNotice(bcp47Lang: string, languageName: string): string | null {
+  if (isNeuralTtsConfigured()) {
+    return null;
+  }
   const avail = checkLanguageVoiceAvailability(bcp47Lang);
   if (avail.hasExactLanguageVoice) return null;
   if (isNativeAndroid()) {
@@ -400,13 +609,20 @@ export function stopSpeaking() {
 
 function isNeuralTtsConfigured(): boolean {
   if (customNeuralTtsProvider) return true;
-  return (
-    typeof import.meta !== 'undefined' &&
-    Boolean((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_ENABLE_NEURAL_TTS === 'true')
-  );
+  const procFlag = typeof process !== 'undefined' ? process.env?.VITE_ENABLE_NEURAL_TTS : undefined;
+  const envFlag = procFlag ?? import.meta.env.VITE_ENABLE_NEURAL_TTS;
+  if (envFlag === 'false') return false;
+  if (envFlag === 'true') return isSupabaseConfigured && Boolean(supabase);
+  return isSupabaseConfigured && Boolean(supabase);
 }
 
-export function speakText(options: {
+function isNeuralTtsExplicitlyForced(): boolean {
+  const procFlag = typeof process !== 'undefined' ? process.env?.VITE_ENABLE_NEURAL_TTS : undefined;
+  const envFlag = procFlag ?? import.meta.env.VITE_ENABLE_NEURAL_TTS;
+  return envFlag === 'true';
+}
+
+export async function speakText(options: {
   text: string;
   bcp47Lang: string;
   personality: PersonalityType;
@@ -414,27 +630,57 @@ export function speakText(options: {
   energy: EnergyLevel;
   volumePercent: number;
   preferredVoiceName?: string;
+  alarmAudio?: boolean;
   onStart?: () => void;
   onEnd?: () => void;
+  onError?: (message: string) => void;
 }): Promise<'spoken' | 'fallback_lang' | 'unavailable'> {
-  stopNeuralAudio();
+  stopSpeaking();
+  const requestId = activeRequestId;
 
-  if (isNeuralTtsConfigured()) {
-    return trySpeakViaNeuralTts({
-      text: options.text,
-      bcp47Lang: options.bcp47Lang,
-      personality: options.personality,
-      tone: options.tone,
-      energy: options.energy,
-      volumePercent: options.volumePercent,
-    }).then((ok) => {
-      if (ok) {
-        options.onStart?.();
-        options.onEnd?.();
-        return 'spoken';
+  if (options.volumePercent <= 0) {
+    options.onEnd?.();
+    return 'unavailable';
+  }
+
+  if (isNeuralTtsConfigured() && !options.alarmAudio) {
+    let neuralError: string | null = null;
+    let neuralStarted = false;
+    const neuralResult = await trySpeakViaNeuralTts(
+      {
+        text: options.text,
+        bcp47Lang: options.bcp47Lang,
+        personality: options.personality,
+        tone: options.tone,
+        energy: options.energy,
+        volumePercent: options.volumePercent,
+      },
+      requestId,
+      {
+        onStart: () => {
+          neuralStarted = true;
+          options.onStart?.();
+        },
+        onEnd: () => {
+          if (neuralStarted || isNeuralTtsExplicitlyForced()) {
+            options.onEnd?.();
+          }
+        },
+        onError: (msg) => {
+          neuralError = msg;
+          if (isNeuralTtsExplicitlyForced()) {
+            options.onError?.(msg);
+          }
+        },
       }
-      return speakViaPlatformOrBrowser(options);
-    });
+    );
+    if (neuralResult === 'spoken' || requestId !== activeRequestId || isNeuralTtsExplicitlyForced()) {
+      if (neuralError && isNeuralTtsExplicitlyForced()) {
+        // Error already forwarded above
+      }
+      return neuralResult;
+    }
+    // Neural TTS was unavailable (e.g. unauthenticated or offline); fall back to device/Android TTS
   }
 
   return speakViaPlatformOrBrowser(options);
@@ -448,18 +694,33 @@ function speakViaPlatformOrBrowser(options: {
   energy: EnergyLevel;
   volumePercent: number;
   preferredVoiceName?: string;
+  alarmAudio?: boolean;
   onStart?: () => void;
   onEnd?: () => void;
 }): Promise<'spoken' | 'fallback_lang' | 'unavailable'> {
   const effectiveLang = options.bcp47Lang.toLowerCase() === 'auto' ? 'en-US' : options.bcp47Lang;
   const avail = checkLanguageVoiceAvailability(effectiveLang);
   const params = computeSpeechParams(options.personality, options.tone, options.energy, options.volumePercent);
-  if (isNativeAndroid() && (!avail.supported || !avail.hasExactLanguageVoice)) {
-    options.onStart?.();
-    return speakNativeVoice(options.text, effectiveLang, params.rate, params.pitch).then((ok) => {
-      options.onEnd?.();
-      return ok ? 'spoken' : 'unavailable';
-    });
+  if (isNativeAndroid() && (options.alarmAudio || !avail.supported || !avail.hasExactLanguageVoice)) {
+    let started = false;
+    let settled = false;
+    const startTimer = window.setTimeout(() => {
+      if (!settled && !started) {
+        started = true;
+        options.onStart?.();
+      }
+    }, 80);
+    return speakNativeVoice(options.text, effectiveLang, params.rate, params.pitch, options.alarmAudio, params.volume)
+      .then((ok) => {
+        settled = true;
+        window.clearTimeout(startTimer);
+        if (!ok && started) {
+          options.onEnd?.();
+        } else if (ok && started) {
+          options.onEnd?.();
+        }
+        return ok ? 'spoken' : 'unavailable';
+      });
   }
 
   return new Promise((resolve) => {

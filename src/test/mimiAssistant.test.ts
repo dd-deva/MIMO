@@ -3,6 +3,7 @@ import { detectSpokenLanguage } from '../i18n/languages';
 import { formatLocalYmd } from '../services/alarmEngine';
 import { isValidReminderDate, isValidReminderTime } from '../services/reminderEngine';
 import { runMimiAssistantTurn, type AssistantToolActions } from '../services/mimiAiAssistant';
+import { parseTimeFromText } from '../services/voiceCommandEngine';
 import type { Alarm, Reminder, WeatherState } from '../types/mimo';
 
 function makeActions(): AssistantToolActions {
@@ -40,6 +41,17 @@ const sampleWeather: WeatherState = {
 };
 
 describe('Batch 1: General-Purpose Mimi AI Assistant', () => {
+  it('accepts only valid clock times and rejects malformed AM/PM values', () => {
+    expect(parseTimeFromText('12:30 AM')).toEqual({ hour: 0, minute: 30 });
+    expect(parseTimeFromText('12:30 PM')).toEqual({ hour: 12, minute: 30 });
+    expect(parseTimeFromText('23:59')).toEqual({ hour: 23, minute: 59 });
+    expect(parseTimeFromText('13 PM')).toBeNull();
+    expect(parseTimeFromText('0 AM')).toBeNull();
+    expect(parseTimeFromText('6:75 PM')).toBeNull();
+    expect(parseTimeFromText('6:1 PM')).toBeNull();
+    expect(parseTimeFromText('24:00')).toBeNull();
+  });
+
   it('handles casual greeting conversationally without triggering alarm or weather', async () => {
     const actions = makeActions();
     const res = await runMimiAssistantTurn({
@@ -284,5 +296,40 @@ describe('Batch 1: General-Purpose Mimi AI Assistant', () => {
 
     expect(actions.openSleepSetup).not.toHaveBeenCalled();
     expect(res.pendingConfirmation).toBeUndefined();
+  });
+
+  it('handles Change Voice and Change Language quick-action clarifications accurately', async () => {
+    const actions = makeActions();
+    const voiceRes = await runMimiAssistantTurn({
+      input: 'Caring / Soft',
+      userName: 'Asha',
+      spokenLanguage: 'en-US',
+      personality: 'friendly',
+      voiceStyle: 'gentle',
+      alarms: [],
+      reminders: [],
+      weather: sampleWeather,
+      history: [],
+      pendingClarification: { action: 'choose_voice' },
+      actions,
+    });
+    expect(actions.updateVoicePrefs).toHaveBeenCalledWith({ personality: 'caring', voiceTone: 'soft' });
+    expect(voiceRes.reply).toMatch(/Caring \/ Soft/i);
+
+    const langRes = await runMimiAssistantTurn({
+      input: 'Malayalam',
+      userName: 'Asha',
+      spokenLanguage: 'en-US',
+      personality: 'friendly',
+      voiceStyle: 'gentle',
+      alarms: [],
+      reminders: [],
+      weather: sampleWeather,
+      history: [],
+      pendingClarification: { action: 'choose_language' },
+      actions,
+    });
+    expect(actions.updateSpokenLanguage).toHaveBeenCalledWith('ml-IN');
+    expect(langRes.reply).toMatch(/[\u0D00-\u0D7F]/);
   });
 });

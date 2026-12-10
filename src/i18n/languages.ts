@@ -367,6 +367,13 @@ export function getTimeOfDayKey(hour = new Date().getHours()): 'morning' | 'afte
   return 'night';
 }
 
+export function normalizeProfileName(name?: string | null): string | null {
+  const trimmed = (name ?? '').trim();
+  if (!trimmed) return null;
+  if (/^(mimo user|user|friend|guest)$/i.test(trimmed)) return null;
+  return trimmed;
+}
+
 export function getLocalizedGreeting(langCode: string, name: string, hour = new Date().getHours()): string {
   const s = getUIStrings(langCode);
   const tod = getTimeOfDayKey(hour);
@@ -378,7 +385,8 @@ export function getLocalizedGreeting(langCode: string, name: string, hour = new 
         : tod === 'evening'
           ? s.goodEvening
           : s.goodNight;
-  return `${prefix}, ${name || 'Friend'}`;
+  const cleanName = normalizeProfileName(name);
+  return cleanName ? `${prefix}, ${cleanName}` : prefix;
 }
 
 export function detectSpokenLanguage(text: string): string | null {
@@ -432,94 +440,216 @@ const TIME_GREETINGS: Record<string, Record<'morning' | 'afternoon' | 'evening' 
   fr: { morning: 'Bonjour', afternoon: 'Bon après-midi', evening: 'Bonsoir', night: 'Bonne nuit' },
 };
 
-const PERSONALITY_OPENERS: Record<string, Record<PersonalityType, (name: string, greeting: string) => string>> = {
+const PERSONALITY_OPENERS: Record<string, Record<PersonalityType, (name: string | null, greeting: string) => string>> = {
   en: {
-    friendly: (n, g) => `${g}, ${n}! It's time to wake up. How are you feeling today?`,
-    motivational: (n, g) => `${g}, ${n}! It's time to rise and shine—how are you feeling today?`,
-    strict: (n, g) => `${g}, ${n}. It's time to wake up now—are you ready to get moving?`,
-    calm: (n, g) => `${g}, ${n}... take a gentle breath, it's time to wake up. How are you feeling?`,
-    caring: (n, g) => `${g}, ${n}! I hope you rested well. It's time to wake up—how are you feeling today?`,
+    friendly: (n, g) => `${g}${n ? `, ${n}` : ''}! It's time to wake up. Today is a fresh start—how are you feeling?`,
+    motivational: (n, g) => `${g}${n ? `, ${n}` : ''}! Rise and shine—you've got everything it takes to make today amazing!`,
+    strict: (n, g) => `${g}${n ? `, ${n}` : ''}. It's time to wake up now. Let's get moving right on schedule.`,
+    calm: (n, g) => `${g}${n ? `, ${n}` : ''}... take a slow, gentle breath. It's time to wake up peacefully.`,
+    caring: (n, g) => `${g}${n ? `, ${n}` : ''}. I hope you rested softly. Take your time waking up—how are you feeling?`,
   },
   ta: {
-    friendly: (n, g) => `${g} ${n}! எழுந்திருக்க நேரம் ஆச்சு. இன்னைக்கு எப்படி உணர்றீங்க?`,
-    motivational: (n, g) => `${g} ${n}! எழுந்திருங்க, இன்னைக்கு அருமையா தொடங்கலாம்! எப்படி இருக்கீங்க?`,
-    strict: (n, g) => `${g} ${n}. உடனே எழுந்திருக்க நேரம் ஆச்சு!`,
-    calm: (n, g) => `${g} ${n}... மெதுவா மூச்சு விட்டு எழுந்திருங்க. தூக்கம் நல்லா இருந்ததா?`,
-    caring: (n, g) => `${g} ${n}, நல்லா தூங்கினீங்களா? எழுந்திருக்க நேரம் ஆச்சு—எப்படி உணர்றீங்க?`,
+    friendly: (n, g) => `${g}${n ? ` ${n}` : ''}! எழுந்திருக்க நேரம் ஆச்சு. இன்று ஒரு அழகான புதிய தொடக்கம்—எப்படி உணர்றீங்க?`,
+    motivational: (n, g) => `${g}${n ? ` ${n}` : ''}! எழுந்திருங்க, இன்றைய நாளை நீங்க அருமையா வெல்ல முடியும்!`,
+    strict: (n, g) => `${g}${n ? ` ${n}` : ''}. சரியான நேரம் ஆச்சு, உடனே எழுந்திருங்க.`,
+    calm: (n, g) => `${g}${n ? ` ${n}` : ''}... மெதுவா மூச்சு விட்டு நிம்மதியா எழுந்திருங்க.`,
+    caring: (n, g) => `${g}${n ? ` ${n}` : ''}, நல்லா தூங்கினீங்களா? எழுந்திருக்க நேரம் ஆச்சு—எப்படி இருக்கீங்க?`,
   },
   hi: {
-    friendly: (n, g) => `${g} ${n}! उठने का समय हो गया है। आज आप कैसा महसूस कर रहे हैं?`,
-    motivational: (n, g) => `${g} ${n}! उठो और आज का दिन शानदार बनाओ—कैसा लग रहा है?`,
-    strict: (n, g) => `${g} ${n}। अब उठने का समय हो गया है!`,
-    calm: (n, g) => `${g} ${n}... गहरी सांस लें और आराम से उठें। आज कैसा महसूस कर रहे हैं?`,
-    caring: (n, g) => `${g} ${n}, उम्मीद है अच्छी नींद आई। अब उठने का समय है—कैसे हैं आप?`,
+    friendly: (n, g) => `${g}${n ? ` ${n}` : ''}! उठने का समय हो गया है। आज एक नई शुरुआत है—कैसा महसूस कर रहे हैं?`,
+    motivational: (n, g) => `${g}${n ? ` ${n}` : ''}! उठो और पूरे उत्साह के साथ आज का दिन शानदार बनाओ!`,
+    strict: (n, g) => `${g}${n ? ` ${n}` : ''}। अब उठने का समय हो गया है—बिना देर किए शुरुआत करें।`,
+    calm: (n, g) => `${g}${n ? ` ${n}` : ''}... गहरी सांस लें और शांति से दिन की शुरुआत करें।`,
+    caring: (n, g) => `${g}${n ? ` ${n}` : ''}, उम्मीद है अच्छी नींद आई। आराम से उठें—आज कैसा लग रहा है?`,
+  },
+  ml: {
+    friendly: (n, g) => `${g}${n ? ` ${n}` : ''}! ഉണരാൻ സമയമായി. ഇന്നത്തെ ദിവസം മനോഹരമാകട്ടെ—എങ്ങനെയുണ്ട്?`,
+    motivational: (n, g) => `${g}${n ? ` ${n}` : ''}! എഴുന്നേൽക്കൂ, ഇന്നത്തെ ദിവസം നിങ്ങൾക്ക് മികച്ചതാക്കാം!`,
+    strict: (n, g) => `${g}${n ? ` ${n}` : ''}. സമയമായി, ഇപ്പോൾ തന്നെ എഴുന്നേൽക്കൂ.`,
+    calm: (n, g) => `${g}${n ? ` ${n}` : ''}... സാവധാനം ശ്വാസം എടുത്തു ശാന്തമായി ഉണരൂ.`,
+    caring: (n, g) => `${g}${n ? ` ${n}` : ''}, നന്നായി ഉറങ്ങിയോ? സാവധാനം എഴുന്നേൽക്കൂ.`,
+  },
+  te: {
+    friendly: (n, g) => `${g}${n ? ` ${n}` : ''}! నిద్రలేచే సమయం అయింది. ఈ రోజు శుభంగా మొదలవ్వాలి—ఎలా ఉన్నారు?`,
+    motivational: (n, g) => `${g}${n ? ` ${n}` : ''}! లేవండి, ఈ రోజు మీరు అద్భుతంగా చేయగలరు!`,
+    strict: (n, g) => `${g}${n ? ` ${n}` : ''}. సమయం అయింది, వెంటనే లేవండి.`,
+    calm: (n, g) => `${g}${n ? ` ${n}` : ''}... ప్రశాంతంగా శ్వాస తీసుకుంటూ మెల్లగా లేవండి.`,
+    caring: (n, g) => `${g}${n ? ` ${n}` : ''}, బాగా నిద్రపోయారా? మెల్లగా లేవండి—ఎలా అనిపిస్తోంది?`,
+  },
+  kn: {
+    friendly: (n, g) => `${g}${n ? ` ${n}` : ''}! ಏಳುವ ಸಮಯವಾಗಿದೆ. ಇಂದಿನ ದಿನ ಸುಂದರವಾಗಿರಲಿ—ಹೇಗಿದ್ದೀರಿ?`,
+    motivational: (n, g) => `${g}${n ? ` ${n}` : ''}! ಏಳಿ, ಇಂದಿನ ದಿನವನ್ನು ನೀವು ಅದ್ಭುತವಾಗಿಸಬಹುದು!`,
+    strict: (n, g) => `${g}${n ? ` ${n}` : ''}. ಸಮಯವಾಗಿದೆ, ಈಗಲೇ ಏಳಿ.`,
+    calm: (n, g) => `${g}${n ? ` ${n}` : ''}... ನಿಧಾನವಾಗಿ ಉಸಿರಾಡಿ ಶಾಂತವಾಗಿ ಎದ್ದೇಳಿ.`,
+    caring: (n, g) => `${g}${n ? ` ${n}` : ''}, ಚೆನ್ನಾಗಿ ನಿದ್ದೆ ಬಂತಾ? ನಿಧಾನವಾಗಿ ಏಳಿ—ಹೇಗೆ ಅನಿಸುತ್ತಿದೆ?`,
   },
   es: {
-    friendly: (n, g) => `${g}, ${n}! Es hora de despertar. ¿Cómo te sientes hoy?`,
-    motivational: (n, g) => `${g}, ${n}! ¡Arriba, hoy va a ser un gran día! ¿Cómo amaneciste?`,
-    strict: (n, g) => `${g}, ${n}. Es hora de levantarse ya.`,
-    calm: (n, g) => `${g}, ${n}... respira suave, es hora de despertar. ¿Cómo te sientes?`,
-    caring: (n, g) => `${g}, ${n}, espero que hayas descansado. ¿Cómo te sientes hoy?`,
+    friendly: (n, g) => `${g}${n ? `, ${n}` : ''}! Es hora de despertar. ¿Cómo te sientes hoy?`,
+    motivational: (n, g) => `${g}${n ? `, ${n}` : ''}! ¡Arriba, hoy va a ser un gran día!`,
+    strict: (n, g) => `${g}${n ? `, ${n}` : ''}. Es hora de levantarse ya.`,
+    calm: (n, g) => `${g}${n ? `, ${n}` : ''}... respira suave y despierta con calma.`,
+    caring: (n, g) => `${g}${n ? `, ${n}` : ''}, espero que hayas descansado bien. ¿Cómo te sientes?`,
   },
   fr: {
-    friendly: (n, g) => `${g} ${n} ! Il est temps de se réveiller. Comment te sens-tu aujourd'hui ?`,
-    motivational: (n, g) => `${g} ${n} ! Debout, une belle journée t'attend ! Comment vas-tu ?`,
-    strict: (n, g) => `${g} ${n}. Il est temps de te lever maintenant !`,
-    calm: (n, g) => `${g} ${n}... respire doucement et réveille-toi en paix. Comment te sens-tu ?`,
-    caring: (n, g) => `${g} ${n}, j'espère que tu as bien dormi. Comment te sens-tu aujourd'hui ?`,
+    friendly: (n, g) => `${g}${n ? ` ${n}` : ''} ! Il est temps de se réveiller. Comment te sens-tu aujourd'hui ?`,
+    motivational: (n, g) => `${g}${n ? ` ${n}` : ''} ! Debout, une belle journée t'attend !`,
+    strict: (n, g) => `${g}${n ? ` ${n}` : ''}. Il est temps de te lever maintenant.`,
+    calm: (n, g) => `${g}${n ? ` ${n}` : ''}... respire doucement et réveille-toi en paix.`,
+    caring: (n, g) => `${g}${n ? ` ${n}` : ''}, j'espère que tu as bien dormi. Comment te sens-tu ?`,
   },
 };
 
-const STRICT_LIMIT_MESSAGES: Record<string, (n: string) => string> = {
-  en: (n) => `No more snoozes, ${n}! This is your last wake-up. Time to get up!`,
-  ta: (n) => `மூணு தடவை தள்ளிப்போட்டாச்சு ${n}! இதுதான் கடைசி அலாரம், உடனே எழுந்திருங்க!`,
-  hi: (n) => `तीन बार स्नूज़ हो चुका है ${n}! अब और स्नूज़ नहीं—उठने का समय हो गया है!`,
-  es: (n) => `¡Ya van 3 veces, ${n}! No más posposiciones, ¡es hora de levantarse!`,
-  fr: (n) => `C'est le 3e rappel, ${n} ! Plus de répétition, il est temps de se lever !`,
+const STRICT_LIMIT_MESSAGES: Record<string, (n: string | null) => string> = {
+  en: (n) => `No more snoozes${n ? `, ${n}` : ''}! This is your last wake-up. Time to get up!`,
+  ta: (n) => `மூணு தடவை தள்ளிப்போட்டாச்சு${n ? ` ${n}` : ''}! இதுதான் கடைசி அலாரம், உடனே எழுந்திருங்க!`,
+  hi: (n) => `तीन बार स्नूज़ हो चुका है${n ? ` ${n}` : ''}! अब और स्नूज़ नहीं—उठने का समय हो गया है!`,
+  ml: (n) => `ഇനി സ്നൂസ് ഇല്ല${n ? ` ${n}` : ''}! എഴുന്നേൽക്കാൻ സമയമായി!`,
+  te: (n) => `ఇక స్నూజ్ లేదు${n ? ` ${n}` : ''}! నిద్రలేచే సమయం అయింది!`,
+  kn: (n) => `ಇನ್ನು ಸ್ನೂಜ್ ಇಲ್ಲ${n ? ` ${n}` : ''}! ಏಳುವ ಸಮಯವಾಗಿದೆ!`,
+  es: (n) => `¡Ya van 3 veces${n ? `, ${n}` : ''}! No más posposiciones, ¡es hora de levantarse!`,
+  fr: (n) => `C'est le 3e rappel${n ? `, ${n}` : ''} ! Plus de répétition, il est temps de se lever !`,
 };
 
 export function buildWakeFollowupMessage(params: {
   langCode: string;
   name: string;
-  kind: 'no_response_1' | 'no_response_2' | 'tired_offer' | 'stopped';
+  kind: 'no_response_1' | 'no_response_2' | 'no_response_3' | 'no_response_4' | 'tired_offer' | 'stopped';
+  personality?: PersonalityType;
 }): string {
   const base = params.langCode.split('-')[0].toLowerCase();
-  const name = params.name || 'Friend';
+  const n = normalizeProfileName(params.name);
+  const p = params.personality ?? 'caring';
 
   if (base === 'ta') {
     switch (params.kind) {
       case 'no_response_1':
-        return `ஹே ${name}, இன்னும் தூங்குறீங்களா? எப்படி உணர்றீங்க? இன்னைக்கு சோர்வா இருக்கா?`;
+        if (p === 'strict') return `${n ? `${n}, ` : ''}நேரமாச்சு! இப்போவே எழுந்திருங்க.`;
+        if (p === 'motivational') return `வாங்க${n ? ` ${n}` : ''}! புதிய நாள் காத்திருக்கு—எழுந்திருக்கத் தயாரா?`;
+        if (p === 'calm') return `மெதுவா மூச்சு விடுங்க${n ? ` ${n}` : ''}... இன்னும் தூங்குறீங்களா?`;
+        return `ஹே${n ? ` ${n}` : ''}, இன்னும் தூங்குறீங்களா? எப்படி உணர்றீங்க? இன்னைக்கு சோர்வா இருக்கா?`;
       case 'no_response_2':
-        return `${name}, மெதுவா எழுந்திருங்க. சோர்வா இருந்தா சொல்லுங்க, இல்லனா I'm awake அப்படின்னு சொல்லுங்க.`;
+        if (p === 'strict') return `தாமதிக்காதீங்க${n ? ` ${n}` : ''}. எழுந்து வேலையைத் தொடங்குங்க!`;
+        if (p === 'motivational') return `இன்னைக்கு உங்க நாள்${n ? `, ${n}` : ''}! ஒரு சின்ன அடி எடுத்து வையுங்கள்.`;
+        return `மெதுவா எழுந்திருங்க${n ? ` ${n}` : ''}. இன்னும் கொஞ்சம் ஓய்வு வேணுமா, இல்லனா தயாரா இருக்கீங்களா?`;
+      case 'no_response_3':
+        return `சோர்வா இருந்தா சொல்லுங்க, 5 நிமிடம் snooze பண்ணலாம். இல்லனா I'm awake அப்படின்னு சொல்லுங்க.`;
+      case 'no_response_4':
+        return `நான் இங்கே தான் இருக்கேன்${n ? ` ${n}` : ''}. தயாரானதும் I'm awake சொல்லுங்க, இன்றைய நாளை தொடங்கலாம்.`;
       case 'tired_offer':
         return 'இன்னைக்கு சோர்வா இருக்கா? இன்னும் 5 நிமிடம் தூங்கணுமா?';
       case 'stopped':
-        return `சரி ${name}, அலாரத்தை நிறுத்திட்டேன். அருமையான நாளா அமைய வாழ்த்துகள்!`;
+        return `சரி${n ? ` ${n}` : ''}, அலாரத்தை நிறுத்திட்டேன். அருமையான நாளா அமைய வாழ்த்துகள்!`;
     }
   }
   if (base === 'hi') {
     switch (params.kind) {
       case 'no_response_1':
-        return `अरे ${name}, क्या आप अभी भी सो रहे हैं? आज थकान महसूस हो रही है क्या?`;
+        if (p === 'strict') return `${n ? `${n}, ` : ''}समय हो गया है! अब तुरंत उठ जाइए।`;
+        if (p === 'motivational') return `चलिए${n ? ` ${n}` : ''}! आज का दिन आपका है—क्या आप उठने के लिए तैयार हैं?`;
+        if (p === 'calm') return `गहरी सांस लें${n ? ` ${n}` : ''}... क्या आप अभी भी आराम कर रहे हैं?`;
+        return `अरे${n ? ` ${n}` : ''}, क्या आप अभी भी सो रहे हैं? आज थकान महसूस हो रही है क्या?`;
       case 'no_response_2':
-        return `${name}, आराम से उठें। अगर थकान है तो बताएं, या तैयार हों तो I'm awake कहें।`;
+        if (p === 'strict') return `और देर मत कीजिए${n ? ` ${n}` : ''}। अब उठकर दिन की शुरुआत करें।`;
+        return `आराम से उठें${n ? ` ${n}` : ''}। अगर थकान है तो बताएं, या तैयार हों तो I'm awake कहें।`;
+      case 'no_response_3':
+        return 'क्या पाँच मिनट का स्नूज़ चाहिए, या अब उठने के लिए तैयार हैं?';
+      case 'no_response_4':
+        return `मैं यहीं हूँ${n ? ` ${n}` : ''}। जब तैयार हों तो I'm awake कह दें।`;
       case 'tired_offer':
         return 'क्या आज आपको थकान लग रही है? क्या पाँच मिनट और सोना चाहेंगे?';
       case 'stopped':
-        return `ठीक है ${name}, अलार्म बंद कर दिया है। आपका दिन शुभ हो!`;
+        return `ठीक है${n ? ` ${n}` : ''}, अलार्म बंद कर दिया है। आपका दिन शुभ हो!`;
+    }
+  }
+  if (base === 'ml') {
+    switch (params.kind) {
+      case 'no_response_1':
+        return `ഹേയ്${n ? ` ${n}` : ''}, ഇതുവരെ ഉണർന്നില്ലേ? സുഖമായി ഉറങ്ങിയോ?`;
+      case 'no_response_2':
+        return `പതുക്കെ എഴുന്നേൽക്കൂ${n ? ` ${n}` : ''}. ക്ഷീണം തോന്നുന്നുണ്ടോ?`;
+      case 'no_response_3':
+        return 'അഞ്ചു മിനിറ്റ് കൂടി വേണമെങ്കിൽ പറയൂ, അല്ലെങ്കിൽ I\'m awake എന്ന് പറയൂ.';
+      case 'no_response_4':
+        return `ഞാൻ ഇവിടെയുണ്ട്${n ? ` ${n}` : ''}. തയ്യാറാകുമ്പോൾ I'm awake എന്ന് പറയൂ.`;
+      case 'tired_offer':
+        return 'ഇന്ന് ക്ഷീണം തോന്നുന്നുണ്ടോ? അഞ്ചു മിനിറ്റ് കൂടി ഉറങ്ങണോ?';
+      case 'stopped':
+        return `ശരി${n ? ` ${n}` : ''}, അലാം നിർത്തിയിട്ടുണ്ട്. നല്ലൊരു ദിവസം ആശംസിക്കുന്നു!`;
+    }
+  }
+  if (base === 'te') {
+    switch (params.kind) {
+      case 'no_response_1':
+        return `హే${n ? ` ${n}` : ''}, ఇంకా నిద్రలోనే ఉన్నారా? ఎలా అనిపిస్తోంది?`;
+      case 'no_response_2':
+        return `నెమ్మదిగా లేవండి${n ? ` ${n}` : ''}. అలసటగా ఉంటే చెప్పండి, లేదంటే సిద్ధంగా ఉన్నారా?`;
+      case 'no_response_3':
+        return 'ఐదు నిమిషాలు స్నూజ్ కావాలా, లేక లేవడానికి సిద్ధమా?';
+      case 'no_response_4':
+        return `నేను ఇక్కడే ఉన్నాను${n ? ` ${n}` : ''}. సిద్ధంగా ఉన్నప్పుడు I'm awake అని చెప్పండి.`;
+      case 'tired_offer':
+        return 'ఈ రోజు అలసటగా ఉందా? మరో ఐదు నిమిషాలు నిద్ర కావాలా?';
+      case 'stopped':
+        return `సరే${n ? ` ${n}` : ''}, అలారం ఆపేశాను. మీ రోజు శుభంగా ఉండాలని కోరుకుంటున్నాను!`;
+    }
+  }
+  if (base === 'kn') {
+    switch (params.kind) {
+      case 'no_response_1':
+        return `ಹೇ${n ? ` ${n}` : ''}, ಇನ್ನೂ ಮಲಗಿದ್ದೀರಾ? ಹೇಗೆ ಅನಿಸುತ್ತಿದೆ?`;
+      case 'no_response_2':
+        return `ನಿಧಾನವಾಗಿ ಏಳಿ${n ? ` ${n}` : ''}. ಆಯಾಸವಾಗಿದ್ದರೆ ಹೇಳಿ, ಅಥವಾ ಸಿದ್ಧವಾಗಿದ್ದೀರಾ?`;
+      case 'no_response_3':
+        return 'ಐದು ನಿಮಿಷ ಸ್ನೂಜ್ ಬೇಕಾ, ಅಥವಾ ಈಗ ಏಳಲು ಸಿದ್ಧರಿದ್ದೀರಾ?';
+      case 'no_response_4':
+        return `ನಾನು ಇಲ್ಲೇ ಇದ್ದೇನೆ${n ? ` ${n}` : ''}. ಸಿದ್ಧವಾದಾಗ I'm awake ಎಂದು ಹೇಳಿ.`;
+      case 'tired_offer':
+        return 'ಇಂದು ಆಯಾಸವಾಗಿದೆಯಾ? ಇನ್ನೂ ಐದು ನಿಮಿಷ ನಿದ್ದೆ ಬೇಕಾ?';
+      case 'stopped':
+        return `ಸರಿ${n ? ` ${n}` : ''}, ಅಲಾರಂ ನಿಲ್ಲಿಸಿದ್ದೇನೆ. ಶುಭ ದಿನವಾಗಲಿ!`;
     }
   }
 
   switch (params.kind) {
     case 'no_response_1':
-      return `Hey ${name}, are you still sleeping? How are you feeling? Are you tired today?`;
+      if (p === 'strict') {
+        return `Hey${n ? ` ${n}` : ''}, are you still resting? Your alarm is ringing—time to sit up and get moving.`;
+      }
+      if (p === 'motivational') {
+        return `Rise and shine${n ? `, ${n}` : ''}! Are you still resting? Today is full of momentum waiting for you.`;
+      }
+      if (p === 'calm') {
+        return `Take a slow breath${n ? `, ${n}` : ''}... are you still resting? Let's ease into the morning gently.`;
+      }
+      return `Hey${n ? ` ${n}` : ''}, are you still resting? Take a breath—how are you feeling right now?`;
     case 'no_response_2':
-      return `Take a gentle moment, ${name}. Let me know if you're feeling tired or say I'm awake when you're ready.`;
+      if (p === 'strict') {
+        return `Don't let the morning slip away${n ? `, ${n}` : ''}. Speak up or tap I'm awake so we can start your day.`;
+      }
+      if (p === 'motivational') {
+        return `One small step right now${n ? `, ${n}` : ''}—stretch your arms and let me know you're ready!`;
+      }
+      if (p === 'calm') {
+        return `No rush${n ? `, ${n}` : ''}. Open your eyes slowly and tell me if you need five more minutes.`;
+      }
+      return `Just checking in gently${n ? `, ${n}` : ''}. If you're feeling tired, let me know and we can take five more minutes.`;
+    case 'no_response_3':
+      if (p === 'strict') {
+        return `This is your third check-in${n ? `, ${n}` : ''}. Time to get out of bed—say I'm awake or snooze if you must.`;
+      }
+      if (p === 'motivational') {
+        return `You've got great things ahead today${n ? `, ${n}` : ''}! Ready to wake up, or need a quick 5-minute snooze?`;
+      }
+      return `You don't have to rush${n ? `, ${n}` : ''}, though it's time to get up soon. Are you feeling tired, or ready to wake up?`;
+    case 'no_response_4':
+      if (p === 'strict') {
+        return `I'm still here${n ? `, ${n}` : ''}. Say I'm awake right now to stop the alarm and start strong.`;
+      }
+      return `I'm right here with you${n ? `, ${n}` : ''}. Say I'm awake when you're up, or tap Snooze if you need a short rest.`;
     case 'tired_offer':
       return 'Are you feeling tired today? Would you like five more minutes of sleep?';
     case 'stopped':
-      return `Great, ${name}! I've turned off the alarm. Have a gentle and wonderful day ahead!`;
+      return `Great${n ? `, ${n}` : ''}! I've turned off the alarm. Have a gentle and wonderful day ahead!`;
   }
 }
 
@@ -533,23 +663,29 @@ export function buildPersonalizedWakeMessage(params: {
   hour?: number;
 }): string {
   const base = params.langCode.split('-')[0].toLowerCase();
-  const name = params.name || 'Friend';
+  const cleanName = normalizeProfileName(params.name);
 
   if (params.snoozeLimitReached) {
-    return (STRICT_LIMIT_MESSAGES[base] ?? STRICT_LIMIT_MESSAGES.en)(name);
+    return (STRICT_LIMIT_MESSAGES[base] ?? STRICT_LIMIT_MESSAGES.en)(cleanName);
   }
 
   const tod = getTimeOfDayKey(params.hour ?? new Date().getHours());
   const greetingMap = TIME_GREETINGS[base] ?? TIME_GREETINGS.en;
   const greeting = greetingMap[tod];
   const openers = PERSONALITY_OPENERS[base] ?? PERSONALITY_OPENERS.en;
-  let message = openers[params.personality](name, greeting);
+  let message = openers[params.personality](cleanName, greeting);
 
   if (params.nextReminderTitle) {
     if (base === 'ta') {
       message += ` இன்று உனக்கு "${params.nextReminderTitle}" நினைவூட்டல் இருக்கு.`;
     } else if (base === 'hi') {
       message += ` आज आपका "${params.nextReminderTitle}" का रिमाइंडर है।`;
+    } else if (base === 'ml') {
+      message += ` ഇന്ന് നിങ്ങൾക്ക് "${params.nextReminderTitle}" എന്ന ഓർമ്മപ്പെടുത്തൽ ഉണ്ട്.`;
+    } else if (base === 'te') {
+      message += ` ఈ రోజు మీకు "${params.nextReminderTitle}" రిమైండర్ ఉంది.`;
+    } else if (base === 'kn') {
+      message += ` ಇಂದು ನಿಮಗೆ "${params.nextReminderTitle}" ಜ್ಞಾಪನೆ ಇದೆ.`;
     } else if (base === 'es') {
       message += ` Hoy tienes pendiente: ${params.nextReminderTitle}.`;
     } else if (base === 'fr') {

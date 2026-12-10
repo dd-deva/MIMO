@@ -7,11 +7,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 
@@ -97,11 +103,13 @@ class MimoAlarmReceiver : BroadcastReceiver() {
             val isLimitReached = snoozeCount >= MimoAlarmPlugin.MAX_SNOOZES
 
             postAlarmNotification(context, alarmId, label, snoozeCount, isLimitReached)
-            startAlarmRingtone(context)
+            val soundEnabled = alarmObj?.optBoolean("soundEnabled", true) != false
+            if (soundEnabled) startAlarmRingtone(context)
 
             val spokenLanguage = alarmObj?.optString("spokenLanguage", "en-US") ?: "en-US"
             val speechRate = alarmObj?.optDouble("speechRate", 0.96)?.toFloat() ?: 0.96f
             val speechPitch = alarmObj?.optDouble("speechPitch", 1.15)?.toFloat() ?: 1.15f
+            val speechVolume = alarmObj?.optDouble("speechVolume", 1.0)?.toFloat() ?: 1.0f
             val customWakeMessage = alarmObj?.optString("wakeMessage", "") ?: ""
 
             val spokenText = if (isLimitReached) {
@@ -118,7 +126,10 @@ class MimoAlarmReceiver : BroadcastReceiver() {
                 }
                 "$timeGreeting! It's time to wake up for $label. How are you feeling today?"
             }
-            speakNativeFallback(context, alarmId, spokenText, spokenLanguage, speechRate, speechPitch)
+            // Give the short alert a moment to play before the alarm-stream voice.
+            scheduleFallbackSpeech(Runnable {
+                speakNativeFallback(context, alarmId, spokenText, spokenLanguage, speechRate, speechPitch, speechVolume)
+            }, 1800L)
 
             // Notify foreground WebView if active
             val launchNotify = Intent().apply {
@@ -141,8 +152,9 @@ class MimoAlarmReceiver : BroadcastReceiver() {
         if (currentCount >= MimoAlarmPlugin.MAX_SNOOZES) {
             // Strictly block 4th snooze and re-alert in strict mode
             val spokenLanguage = alarmObj?.optString("spokenLanguage", "en-US") ?: "en-US"
+            val speechVolume = alarmObj?.optDouble("speechVolume", 1.0)?.toFloat() ?: 1.0f
             postAlarmNotification(context, alarmId, label, MimoAlarmPlugin.MAX_SNOOZES, isLimitReached = true)
-            speakNativeFallback(context, alarmId, "No more snoozes! Time to get up now.", spokenLanguage, 1.05f, 0.86f)
+            speakNativeFallback(context, alarmId, "No more snoozes! Time to get up now.", spokenLanguage, 1.05f, 0.86f, speechVolume)
             return
         }
 
@@ -258,6 +270,7 @@ class MimoAlarmReceiver : BroadcastReceiver() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "High-priority Mimi voice wake-up alarms"
+                setSound(null, null)
             }
             manager.createNotificationChannel(channel)
         }
@@ -276,7 +289,8 @@ class MimoAlarmReceiver : BroadcastReceiver() {
                     .build()
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ringtone?.isLooping = true
+                ringtone?.isLooping = false
+                ringtone?.volume = 0.45f
             }
             ringtone?.play()
             activeRingtone = ringtone
@@ -289,20 +303,75 @@ class MimoAlarmReceiver : BroadcastReceiver() {
         text: String,
         spokenLanguage: String = "en-US",
         speechRate: Float = 0.96f,
-        speechPitch: Float = 1.15f
+        speechPitch: Float = 1.15f,
+        speechVolume: Float = 1.0f
     ) {
         activeTts?.stop()
         activeTts?.shutdown()
+        runCatching { activeRingtone?.stop() }
+        activeRingtone = null
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val alarmSpeechAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        var focusRequest: AudioFocusRequest? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(alarmSpeechAttrs)
+                .setOnAudioFocusChangeListener {}
+                .build()
+            audioManager.requestAudioFocus(focusRequest)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        }
+        activeFocusRequest = focusRequest
+        activeAudioManager = audioManager
+
         var localTts: TextToSpeech? = null
         localTts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                localTts?.language = Locale.forLanguageTag(spokenLanguage)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    localTts?.setAudioAttributes(alarmSpeechAttrs)
+                }
+                val requested = Locale.forLanguageTag(spokenLanguage)
+                val langStatus = localTts?.setLanguage(requested) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                if (langStatus < TextToSpeech.LANG_AVAILABLE && requested.language.isNotBlank()) {
+                    localTts?.setLanguage(Locale(requested.language))
+                }
                 localTts?.setSpeechRate(speechRate.coerceIn(0.65f, 1.4f))
                 localTts?.setPitch(speechPitch.coerceIn(0.65f, 1.5f))
+                localTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        // Keep alarm audio focus active while TTS is speaking.
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        abandonAlarmFocus()
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        abandonAlarmFocus()
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        abandonAlarmFocus()
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        abandonAlarmFocus()
+                    }
+                })
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, speechVolume.coerceIn(0f, 1f))
+                }
                 localTts?.speak(
                     text,
                     TextToSpeech.QUEUE_FLUSH,
-                    null,
+                    params,
                     "mimo_alarm_$alarmId"
                 )
             }
@@ -447,7 +516,7 @@ class MimoAlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val CHANNEL_ID = "mimo_alarm_channel"
+        const val CHANNEL_ID = "mimo_alarm_channel_voice"
         const val REMINDER_CHANNEL_ID = "mimo_reminders_channel"
         const val ACTION_RING = "com.mimo.companion.ACTION_RING"
         const val ACTION_DISMISS = "com.mimo.companion.ACTION_DISMISS"
@@ -463,7 +532,38 @@ class MimoAlarmReceiver : BroadcastReceiver() {
         @Volatile
         private var activeTts: TextToSpeech? = null
 
+        @Volatile
+        private var activeFocusRequest: AudioFocusRequest? = null
+
+        @Volatile
+        private var activeAudioManager: AudioManager? = null
+
+        private val audioHandler = Handler(Looper.getMainLooper())
+
+        @Volatile
+        private var pendingFallbackSpeech: Runnable? = null
+
+        fun scheduleFallbackSpeech(runnable: Runnable, delayMillis: Long) {
+            pendingFallbackSpeech?.let { audioHandler.removeCallbacks(it) }
+            pendingFallbackSpeech = runnable
+            audioHandler.postDelayed(runnable, delayMillis)
+        }
+
+        fun abandonAlarmFocus() {
+            runCatching {
+                val mgr = activeAudioManager
+                val req = activeFocusRequest
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mgr != null && req != null) {
+                    mgr.abandonAudioFocusRequest(req)
+                }
+            }
+            activeFocusRequest = null
+            activeAudioManager = null
+        }
+
         fun stopAudioAndTts() {
+            pendingFallbackSpeech?.let { audioHandler.removeCallbacks(it) }
+            pendingFallbackSpeech = null
             runCatching { activeRingtone?.stop() }
             activeRingtone = null
             runCatching {
@@ -471,6 +571,7 @@ class MimoAlarmReceiver : BroadcastReceiver() {
                 activeTts?.shutdown()
             }
             activeTts = null
+            abandonAlarmFocus()
         }
     }
 }

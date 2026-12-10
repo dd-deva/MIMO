@@ -7,7 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Build
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
@@ -35,6 +39,8 @@ import java.util.Locale
 class MimoAlarmPlugin : Plugin() {
 
     private var tts: TextToSpeech? = null
+    private var alarmAudioFocusRequest: AudioFocusRequest? = null
+    private var alarmAudioManager: AudioManager? = null
 
     override fun load() {
         super.load()
@@ -48,6 +54,7 @@ class MimoAlarmPlugin : Plugin() {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        abandonAlarmAudioFocus()
         super.handleOnDestroy()
     }
 
@@ -65,12 +72,15 @@ class MimoAlarmPlugin : Plugin() {
         val voiceStyle = call.getString("voiceStyle") ?: "gentle"
         val hour = call.getInt("hour") ?: 6
         val minute = call.getInt("minute") ?: 30
+        val alarmDate = call.getString("alarmDate")
         val skipNextDate = call.getString("skipNextDate")
         val snoozeCount = (call.getInt("snoozeCount") ?: 0).coerceIn(0, MAX_SNOOZES)
         val repeatDays = call.getArray("repeatDays") ?: JSArray()
         val spokenLanguage = call.getString("spokenLanguage") ?: "en-US"
         val speechRate = call.getDouble("speechRate") ?: 0.96
         val speechPitch = call.getDouble("speechPitch") ?: 1.15
+        val speechVolume = call.getDouble("speechVolume") ?: 1.0
+        val soundEnabled = call.getBoolean("soundEnabled") ?: true
         val wakeMessage = call.getString("wakeMessage") ?: ""
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -90,6 +100,9 @@ class MimoAlarmPlugin : Plugin() {
             put("id", id)
             put("hour", hour)
             put("minute", minute)
+            if (!alarmDate.isNullOrBlank()) {
+                put("alarmDate", alarmDate)
+            }
             put("label", label)
             put("voiceStyle", voiceStyle)
             put("repeatDays", daysJson)
@@ -98,6 +111,8 @@ class MimoAlarmPlugin : Plugin() {
             put("spokenLanguage", spokenLanguage)
             put("speechRate", speechRate)
             put("speechPitch", speechPitch)
+            put("speechVolume", speechVolume)
+            put("soundEnabled", soundEnabled)
             put("wakeMessage", wakeMessage)
             if (!skipNextDate.isNullOrBlank()) {
                 put("skipNextDate", skipNextDate)
@@ -344,6 +359,8 @@ class MimoAlarmPlugin : Plugin() {
         val langTag = call.getString("lang") ?: "en-US"
         val speechRate = (call.getDouble("rate") ?: 0.96).toFloat().coerceIn(0.65f, 1.4f)
         val speechPitch = (call.getDouble("pitch") ?: 1.12).toFloat().coerceIn(0.65f, 1.5f)
+        val speechVolume = (call.getDouble("volume") ?: 1.0).toFloat().coerceIn(0f, 1f)
+        val alarmAudio = call.getBoolean("alarmAudio") ?: false
         if (text.isBlank()) {
             call.resolve()
             return
@@ -353,13 +370,13 @@ class MimoAlarmPlugin : Plugin() {
             tts = TextToSpeech(context.applicationContext) { status ->
                 val initializedEngine = tts
                 if (status == TextToSpeech.SUCCESS && initializedEngine != null) {
-                    speakNativeText(call, initializedEngine, text, langTag, speechRate, speechPitch)
+                    speakNativeText(call, initializedEngine, text, langTag, speechRate, speechPitch, alarmAudio, speechVolume)
                 } else {
                     call.reject("Android text-to-speech could not initialize.")
                 }
             }
         } else {
-            speakNativeText(call, engine, text, langTag, speechRate, speechPitch)
+            speakNativeText(call, engine, text, langTag, speechRate, speechPitch, alarmAudio, speechVolume)
         }
     }
 
@@ -369,7 +386,9 @@ class MimoAlarmPlugin : Plugin() {
         text: String,
         langTag: String,
         speechRate: Float,
-        speechPitch: Float
+        speechPitch: Float,
+        alarmAudio: Boolean,
+        speechVolume: Float
     ) {
         val requestedLocale = Locale.forLanguageTag(langTag)
         var languageStatus = engine.setLanguage(requestedLocale)
@@ -386,17 +405,93 @@ class MimoAlarmPlugin : Plugin() {
         }
         engine.setSpeechRate(speechRate)
         engine.setPitch(speechPitch)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(
+                if (alarmAudio) AudioAttributes.USAGE_ALARM
+                else AudioAttributes.USAGE_MEDIA
+            )
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        engine.setAudioAttributes(audioAttributes)
+
+        if (alarmAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            abandonAlarmAudioFocus()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(audioAttributes)
+                .setOnAudioFocusChangeListener {}
+                .build()
+            audioManager.requestAudioFocus(focusRequest)
+            alarmAudioManager = audioManager
+            alarmAudioFocusRequest = focusRequest
+        } else if (alarmAudio) {
+            @Suppress("DEPRECATION")
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            alarmAudioManager = audioManager
+        }
+
+        val utteranceId = "mimo_native_${System.currentTimeMillis()}"
+        engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(id: String?) {
+                if (id == utteranceId) {
+                    notifyListeners("ttsStart", JSObject().put("utteranceId", id))
+                }
+            }
+
+            override fun onDone(id: String?) {
+                if (id == utteranceId) {
+                    if (alarmAudio) abandonAlarmAudioFocus()
+                    call.resolve()
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) {
+                if (id == utteranceId) {
+                    if (alarmAudio) abandonAlarmAudioFocus()
+                    call.reject("Android text-to-speech playback failed.")
+                }
+            }
+
+            override fun onStop(id: String?, interrupted: Boolean) {
+                if (id == utteranceId) {
+                    if (alarmAudio) abandonAlarmAudioFocus()
+                    call.reject("Android text-to-speech was interrupted.")
+                }
+            }
+        })
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, speechVolume)
+        }
         val result = engine.speak(
             text,
             TextToSpeech.QUEUE_FLUSH,
-            null,
-            "mimo_native_${System.currentTimeMillis()}"
+            params,
+            utteranceId
         )
         if (result == TextToSpeech.ERROR) {
+            if (alarmAudio) abandonAlarmAudioFocus()
             call.reject("Android text-to-speech could not start.")
-        } else {
-            call.resolve()
         }
+    }
+
+    private fun abandonAlarmAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = alarmAudioManager
+            val request = alarmAudioFocusRequest
+            if (manager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && request != null) {
+                    manager.abandonAudioFocusRequest(request)
+                } else {
+                    @Suppress("DEPRECATION")
+                    manager.abandonAudioFocus(null)
+                }
+            }
+        }
+        alarmAudioManager = null
+        alarmAudioFocusRequest = null
     }
 
     @PluginMethod
@@ -461,6 +556,7 @@ class MimoAlarmPlugin : Plugin() {
     fun stopNativeSpeech(call: PluginCall) {
         MimoAlarmReceiver.stopAudioAndTts()
         tts?.stop()
+        abandonAlarmAudioFocus()
         call.resolve()
     }
 
@@ -731,6 +827,7 @@ class MimoAlarmPlugin : Plugin() {
             if (!alarmObj.optBoolean("enabled", true)) return null
             val hour = alarmObj.optInt("hour", 6)
             val minute = alarmObj.optInt("minute", 30)
+            val alarmDate = alarmObj.optString("alarmDate", "")
             val skipNextDate = alarmObj.optString("skipNextDate", "")
             val repeatDaysArr = alarmObj.optJSONArray("repeatDays") ?: JSONArray()
             val allowedDays = mutableSetOf<Int>()
@@ -743,6 +840,34 @@ class MimoAlarmPlugin : Plugin() {
                 timeInMillis = nowMillis
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
+            }
+
+            var selectedAlarmDateMillis: Long? = null
+            if (alarmDate.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) {
+                val parts = alarmDate.split("-").map { it.toInt() }
+                val selected = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, parts[0])
+                    set(Calendar.MONTH, parts[1] - 1)
+                    set(Calendar.DAY_OF_MONTH, parts[2])
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val selectedDateString = String.format(
+                    Locale.US,
+                    "%04d-%02d-%02d",
+                    selected.get(Calendar.YEAR),
+                    selected.get(Calendar.MONTH) + 1,
+                    selected.get(Calendar.DAY_OF_MONTH)
+                )
+                if (selectedDateString == alarmDate && selected.timeInMillis > nowMillis) {
+                    if (skipNextDate != alarmDate) return selected.timeInMillis
+                    selectedAlarmDateMillis = (selected.clone() as Calendar).apply {
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                    }.timeInMillis
+                }
             }
 
             for (offset in 0..7) {
@@ -760,6 +885,7 @@ class MimoAlarmPlugin : Plugin() {
                     candidate.get(Calendar.MONTH) + 1,
                     candidate.get(Calendar.DAY_OF_MONTH)
                 )
+                if (selectedAlarmDateMillis != null && candidate.timeInMillis < selectedAlarmDateMillis) continue
                 if (skipNextDate.isNotEmpty() && skipNextDate == dateStr) continue
 
                 // Map Calendar.DAY_OF_WEEK (1=Sun..7=Sat) -> ISO weekday (1=Mon..7=Sun)

@@ -42,6 +42,71 @@ export function requestCurrentPosition(): Promise<{ lat: number; lon: number }> 
   });
 }
 
+export async function fetchWeatherByCity(city: string): Promise<WeatherState> {
+  const trimmed = city.trim();
+  if (!trimmed) {
+    return { status: 'error', errorMessage: 'Please enter a valid city name.' };
+  }
+  try {
+    const geoRes = await fetch(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=1&language=en&format=json`
+    );
+    if (!geoRes.ok) {
+      return { status: 'error', errorMessage: `City lookup failed (${geoRes.status}).` };
+    }
+    const geoJson = (await geoRes.json()) as {
+      results?: Array<{ latitude: number; longitude: number; name: string; country?: string }>;
+    };
+    const hit = geoJson.results?.[0];
+    if (!hit) {
+      return {
+        status: 'unavailable',
+        errorMessage: `I couldn't find weather data for "${trimmed}". Please try another city name.`,
+      };
+    }
+
+    const res = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,weather_code&hourly=precipitation_probability&forecast_days=1&timezone=auto`
+    );
+    if (!res.ok) {
+      return { status: 'error', errorMessage: `Weather service returned ${res.status}.` };
+    }
+    const payload = (await res.json()) as Record<string, unknown>;
+    const current = payload.current as { temperature_2m?: number; weather_code?: number } | undefined;
+    if (!current || typeof current.temperature_2m !== 'number') {
+      return { status: 'unavailable', errorMessage: 'Weather data is temporarily unavailable.' };
+    }
+
+    const code = typeof current.weather_code === 'number' ? current.weather_code : 1;
+    const summary = describeWeatherCode(code);
+    const label = hit.country ? `${hit.name}, ${hit.country}` : hit.name;
+
+    const hourly = payload.hourly as { time?: string[]; precipitation_probability?: number[] } | undefined;
+    let rainAt: string | undefined;
+    if (hourly?.time && hourly?.precipitation_probability) {
+      const idx = hourly.precipitation_probability.findIndex((p) => p >= 50);
+      if (idx >= 0 && hourly.time[idx]) {
+        const dt = new Date(hourly.time[idx]);
+        rainAt = dt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      }
+    }
+
+    return {
+      status: 'ready',
+      temperatureC: Math.round(current.temperature_2m),
+      conditionCode: code,
+      summary: rainAt ? `Rain likely at ${rainAt}` : summary,
+      rainAt,
+      locationLabel: label,
+    };
+  } catch (err) {
+    return {
+      status: 'unavailable',
+      errorMessage: err instanceof Error ? err.message : 'Unable to fetch weather offline.',
+    };
+  }
+}
+
 export async function fetchLiveWeather(locationEnabled: boolean): Promise<WeatherState> {
   if (!locationEnabled) {
     return {
