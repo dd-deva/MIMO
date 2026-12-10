@@ -935,7 +935,7 @@ export const AlarmFormScreen: React.FC = () => {
   );
 };
 
-const WAKE_NO_RESPONSE_DELAY_MS = 5000;
+const WAKE_NO_RESPONSE_DELAY_MS = 30 * 60 * 1000;
 const MAX_WAKE_FOLLOWUPS = 2;
 
 export const AlarmRingingScreen: React.FC = () => {
