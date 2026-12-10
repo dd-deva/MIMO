@@ -380,9 +380,15 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
         result.expression,
         resolvedReplyLang.toLowerCase() === 'auto' ? 'en-US' : resolvedReplyLang
       );
-    } catch (error) {
-      const detail = error instanceof Error ? ` ${error.message}` : '';
-      setMicNote(`I couldn't get a response.${detail} Please try again or send a text message.`);
+    } catch {
+      const lang = (state.userPrefs.spokenLanguage || 'en-US').split('-')[0].toLowerCase();
+      const safeMessage =
+        lang === 'ta'
+          ? 'மன்னிக்கவும், இப்போது பதில் கிடைக்கவில்லை. மீண்டும் முயற்சிக்கவும்.'
+          : lang === 'hi'
+            ? 'माफ़ कीजिए, अभी जवाब नहीं मिला। कृपया फिर से कोशिश करें।'
+            : 'Sorry, I could not get an answer just now. Please try again.';
+      setMicNote(safeMessage);
       setMimiExpression('concerned');
     } finally {
       setProcessingState(false);
