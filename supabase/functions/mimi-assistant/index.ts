@@ -129,7 +129,7 @@ serve(async (req) => {
     const reminders = Array.isArray(body.reminders) ? body.reminders.slice(0, 25) : [];
     const weather = body.weather && typeof body.weather === 'object' ? body.weather : null;
     const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
-    const prompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 600) : '';
+    const prompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 3000) : '';
 
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
     if (!geminiApiKey || !prompt) {
@@ -151,9 +151,7 @@ serve(async (req) => {
       `Real reminders/tasks: ${JSON.stringify(reminders)}.`,
       `Real weather: ${JSON.stringify(weather)}.`,
       'Rules:',
-      spokenLanguage === 'auto' || body.autoDetectLanguage
-        ? '1. Automatically detect the language the user is speaking (Tamil, Tanglish/mixed Tamil-English, Hindi, Hinglish, Telugu, Malayalam, Kannada, French, Spanish, English, etc.). Respond naturally in that SAME language (and for Tanglish, reply in clear everyday conversational Tamil) without forcing English.'
-        : `1. Understand the user's latest message in any language, and reply naturally in "${spokenLanguage}".`,
+      '1. Identify the language of the latest user message on every turn and answer in that same language and writing system, regardless of the saved app language. Understand mixed-language speech naturally; for Tamil-English/Tanglish, reply in conversational Tamil unless the user clearly asks for English. Do not mention language detection or technical implementation.',
       '2. Answer general knowledge, educational, technical, coding, science, everyday, and personal questions directly, helpfully, and conversationally using conversation history for follow-ups.',
       '3. For schedule/alarm/reminder/weather questions, use ONLY the real alarms, reminders, and weather provided above. Never invent events or weather.',
       '4. Only call tools (set_alarm, delete_alarm, create_reminder, complete_reminder, get_weather, change_voice) when the user genuinely asks for that app action. Never treat a general question as an alarm/reminder command. If details like date, time, or title are missing, call ask_clarification.',
@@ -163,7 +161,7 @@ serve(async (req) => {
     const contents = [
       ...history.map((m: { role?: string; text?: string }) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(m.text ?? '').slice(0, 400) }],
+        parts: [{ text: String(m.text ?? '').slice(0, 1000) }],
       })),
       { role: 'user', parts: [{ text: prompt }] },
     ];
@@ -202,7 +200,7 @@ serve(async (req) => {
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   } catch (error) {
-    return new Response(JSON.stringify({ error: error instanceof Error ? error.message : 'Assistant error' }), {
+    return new Response(JSON.stringify({ reply: null, source: 'client-localized-fallback', error: 'Assistant temporarily unavailable. Please try again.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
