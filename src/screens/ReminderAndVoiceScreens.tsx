@@ -303,8 +303,8 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
         setSpeakingState(false);
       }
     } catch (error) {
-      const detail = error instanceof Error ? ` ${error.message}` : '';
-      setMicNote(`I couldn't complete that action.${detail}`);
+      console.warn('[VoiceScreen] Confirmation action error:', error);
+      setMicNote("I couldn't complete that action. Please try again.");
       setBubble('"The action failed, so it was not completed."');
       setMimiExpression('concerned');
     }
@@ -384,8 +384,8 @@ export const VoiceAssistantScreen: React.FC<VoiceAssistantScreenProps> = ({
         resolvedReplyLang.toLowerCase() === 'auto' ? 'en-US' : resolvedReplyLang
       );
     } catch (error) {
-      const detail = error instanceof Error ? ` ${error.message}` : '';
-      setMicNote(`I couldn't get a response.${detail} Please try again or send a text message.`);
+      console.warn('[VoiceScreen] Assistant execution error:', error);
+      setMicNote("I couldn't get a response right now. Please try again or send a text message.");
       setMimiExpression('concerned');
     } finally {
       setProcessingState(false);

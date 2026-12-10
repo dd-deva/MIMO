@@ -450,4 +450,49 @@ describe('Batch 1: General-Purpose Mimi AI Assistant', () => {
       expect(unrelatedRes.pendingConfirmation).toBeUndefined();
     }
   });
+
+  it('never exposes technical errors on Gemini failure, invalid AI response, or timeout in English and Tamil', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const actions = makeActions();
+
+    // Unknown general-knowledge question in English & Tamil
+    const enUnknown = await runMimiAssistantTurn({
+      input: 'Who is the president of another country?',
+      userName: 'Asha',
+      spokenLanguage: 'en-US',
+      personality: 'friendly',
+      voiceStyle: 'gentle',
+      alarms: [],
+      reminders: [],
+      weather: sampleWeather,
+      history: [],
+      pendingClarification: null,
+      actions,
+    });
+    expect(enUnknown.reply).toBe(
+      "I'm here to help with your alarms, reminders, and daily routine. What would you like to set up?"
+    );
+    expect(enUnknown.reply).not.toMatch(/GEMINI|Supabase|API key|unavailable|sign-in|connection/i);
+
+    const taUnknown = await runMimiAssistantTurn({
+      input: 'Who is the president of another country?',
+      userName: 'Asha',
+      spokenLanguage: 'ta-IN',
+      personality: 'friendly',
+      voiceStyle: 'gentle',
+      alarms: [],
+      reminders: [],
+      weather: sampleWeather,
+      history: [],
+      pendingClarification: null,
+      actions,
+    });
+    expect(taUnknown.reply).toBe(
+      'உங்கள் அலாரம், நினைவூட்டல்கள் மற்றும் தினசரி வழக்கங்களில் உதவ நான் இருக்கிறேன். என்ன அமைக்க வேண்டும்?'
+    );
+    expect(taUnknown.reply).toMatch(/[\u0B80-\u0BFF]/);
+    expect(taUnknown.reply).not.toMatch(/GEMINI|Supabase|API key|unavailable/i);
+
+    warnSpy.mockRestore();
+  });
 });

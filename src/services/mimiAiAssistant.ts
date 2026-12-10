@@ -1,7 +1,6 @@
 import {
   detectSpokenLanguage,
   getAssistantStrings,
-  getLanguageForLocale,
   normalizeProfileName,
   SUPPORTED_LANGUAGES,
 } from '../i18n/languages';
@@ -527,7 +526,7 @@ export async function runMimiAssistantTurn(params: {
   if (canTryBackend && hasAuthSession && supabase) {
     try {
       const now = new Date();
-      const { data, error } = await supabase.functions.invoke('mimi-assistant', {
+      const invokePromise = supabase.functions.invoke('mimi-assistant', {
         body: {
           prompt: raw,
           userName: params.userName,
@@ -564,6 +563,10 @@ export async function runMimiAssistantTurn(params: {
           history: params.history.slice(-8),
         },
       });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('assistant_timeout')), 12_000);
+      });
+      const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
 
       if (data && typeof data.reason === 'string') {
         backendReason = data.reason;
@@ -733,6 +736,20 @@ export async function runMimiAssistantTurn(params: {
 
         if (typeof data.reply === 'string' && data.reply.trim()) {
           const replyText = data.reply.trim();
+          const hasTechnicalLeak =
+            /\b(GEMINI_API_KEY|ELEVENLABS_API_KEY|VITE_SUPABASE|Edge Function|API key|status code \d{3})\b/i.test(
+              replyText
+            );
+          if (hasTechnicalLeak) {
+            console.warn('[MimiAssistant] Suppressed technical text in AI reply');
+            return {
+              reply: getAssistantStrings(resolvedLanguage).unsupportedScope,
+              expression: 'caring',
+              usedBackendAi: false,
+              detectedLanguage: resolvedLanguage,
+              pendingClarification: null,
+            };
+          }
           const replyLang = isAuto ? detectSpokenLanguage(replyText) ?? resolvedLanguage : resolvedLanguage;
           return {
             reply: replyText,
@@ -743,8 +760,8 @@ export async function runMimiAssistantTurn(params: {
           };
         }
       }
-    } catch {
-      backendReason = 'assistant_service_unavailable';
+    } catch (err) {
+      backendReason = err instanceof Error ? err.message : 'assistant_service_unavailable';
     }
   }
 
@@ -934,40 +951,22 @@ export async function runMimiAssistantTurn(params: {
           pendingClarification: null,
         };
       }
-      const backendErrorMessages: Record<string, string> = {
-        missing_gemini_api_key:
-          'The server-side GEMINI_API_KEY secret is not configured on the Supabase mimi-assistant Edge Function. Add it in Supabase Dashboard → Edge Functions → Secrets.',
-        gemini_api_key_rejected:
-          'Gemini rejected the server-side API key. Verify GEMINI_API_KEY in Supabase Edge Function Secrets and confirm the Gemini API is enabled for its Google Cloud project.',
-        gemini_model_unavailable:
-          'The configured Gemini model is unavailable to this project. Check the model access enabled for the server-side Gemini API key.',
-        gemini_quota_exceeded:
-          'Gemini usage has reached its current quota. Review the Google AI project quota or billing configuration.',
-      };
       const strings = getAssistantStrings(resolvedLanguage);
-      const reply =
-        backendErrorMessages[backendReason ?? ''] ?? strings.unsupportedScope;
+      if (backendReason) {
+        console.warn('[MimiAssistant] Falling back to localized assistant reply:', backendReason);
+      }
       return {
-        reply,
-        expression: backendReason && backendErrorMessages[backendReason] ? 'concerned' : 'caring',
+        reply: strings.unsupportedScope,
+        expression: 'caring',
         usedBackendAi: false,
         detectedLanguage: resolvedLanguage,
         pendingClarification: null,
       };
     }
     default: {
-      const base = resolvedLanguage.split('-')[0].toLowerCase();
-      const langLabel = getLanguageForLocale(resolvedLanguage).name;
-      const fallbackReply =
-        base === 'ta'
-          ? 'இந்த பொதுக் கேள்விக்கு Mimi AI சேவை தேவை. இப்போது ஆஃப்லைன்/இணைப்பு இல்லை; ஆனால் அலாரம் அல்லது நினைவூட்டல் அமைக்க உதவுவேன்.'
-          : base === 'hi'
-            ? 'इस सामान्य प्रश्न के लिए Mimi AI सेवा आवश्यक है। अभी संपर्क नहीं हो पा रहा, लेकिन मैं अलार्म और रिमाइंडर सेट कर सकती हूँ।'
-            : isAuto && resolvedLanguage !== 'en-US'
-              ? `Detected ${langLabel}, but Mimi's AI service is unreachable right now for general questions.`
-              : parsed.reply;
+      const strings = getAssistantStrings(resolvedLanguage);
       return {
-        reply: fallbackReply,
+        reply: strings.unsupportedScope,
         expression: parsed.expression,
         usedBackendAi: false,
         detectedLanguage: resolvedLanguage,

@@ -851,11 +851,15 @@ export const MimoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
         onError: (message) => {
           capturedError = message;
-          setVoiceNotice(message);
+          console.warn('[MimiVoice] TTS error:', message);
+          setVoiceNotice(null);
         },
       });
-      if (result === 'unavailable' && !capturedError && volumePercent > 0) {
-        setVoiceNotice('Mimi voice is currently unavailable. Please check your connection or sign-in status.');
+      if (result === 'unavailable' && volumePercent > 0) {
+        if (!capturedError) {
+          console.warn('[MimiVoice] TTS playback unavailable; keeping text response only.');
+        }
+        setVoiceNotice(null);
       }
     },
     [

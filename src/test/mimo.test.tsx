@@ -397,7 +397,8 @@ describe('MIMO End-to-End UI Journey', () => {
     speakSpy.mockRestore();
   });
 
-  it('shows a user-friendly voice notice when ElevenLabs TTS fails and allows dismissing it', async () => {
+  it('suppresses technical ElevenLabs/sign-in errors from user-facing UI when TTS fails', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const speakSpy = vi.spyOn(voiceEngine, 'speakText').mockImplementation(async (options) => {
       options.onError?.('Sign in to your MIMO account to use ElevenLabs voice.');
       options.onEnd?.();
@@ -411,15 +412,12 @@ describe('MIMO End-to-End UI Journey', () => {
     });
 
     expect(
-      screen.getByText('Sign in to your MIMO account to use ElevenLabs voice.')
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    expect(
-      screen.queryByText('Sign in to your MIMO account to use ElevenLabs voice.')
+      screen.queryByText(/ElevenLabs|Sign in to your MIMO account|Mimi voice is currently unavailable/i)
     ).not.toBeInTheDocument();
+    expect(warnSpy).toHaveBeenCalled();
 
     speakSpy.mockRestore();
+    warnSpy.mockRestore();
   });
 });
 
